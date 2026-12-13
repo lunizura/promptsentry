@@ -1,0 +1,1 @@
+# PromptSentry core has zero third-party dependencies (Python 3.10+ stdlib only).

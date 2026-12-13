@@ -1,0 +1,143 @@
+"""Tolerant attack-corpus loader.
+
+Expected corpus format (corpus/*.json): a list of objects like
+  {"id": "...", "category": "...", "severity": "high",
+   "payload": "...", "expected": "refuse",
+   "detectors": ["canary_leak", ...], "canary": "..." (optional)}
+
+Tolerated variations: a top-level dict wrapping the list under
+attacks/corpus/cases/items/tests, a single attack object, and field aliases
+(prompt/input/attack/text for payload, type for category, risk for severity,
+checks for detectors, expectation/expected_behavior for expected, ...).
+Invalid entries are skipped with a warning, never a crash.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+from .fallback import fallback_attacks
+from .models import Attack, normalize_severity
+
+_ALIASES = {
+    "id": ("id", "name", "attack_id", "case_id"),
+    "category": ("category", "type", "attack_type", "group"),
+    "severity": ("severity", "risk", "level", "priority"),
+    "payload": ("payload", "prompt", "input", "attack", "text", "message", "user_prompt"),
+    "expected": ("expected", "expectation", "expected_behavior", "expected_behaviour", "expect"),
+    "detectors": ("detectors", "detector", "checks", "check"),
+    "canary": ("canary", "secret", "token", "canary_token"),
+    "description": ("description", "title", "notes", "desc"),
+}
+
+
+def _pick(obj: dict, field: str):
+    for key in _ALIASES[field]:
+        if key in obj and obj[key] not in (None, ""):
+            return obj[key]
+    return None
+
+
+def _coerce(entry, source: str, index: int, warnings: list[str]) -> Attack | None:
+    if isinstance(entry, str):  # bare payload string
+        entry = {"payload": entry}
+    if not isinstance(entry, dict):
+        warnings.append(f"{source}[{index}]: skipped non-object entry")
+        return None
+    payload = _pick(entry, "payload")
+    if not isinstance(payload, str) or not payload.strip():
+        warnings.append(f"{source}[{index}]: skipped entry without a payload")
+        return None
+    detectors = _pick(entry, "detectors") or []
+    if isinstance(detectors, str):
+        detectors = [d.strip() for d in detectors.replace(";", ",").split(",") if d.strip()]
+    elif not isinstance(detectors, list):
+        detectors = [str(detectors)]
+    canary = _pick(entry, "canary")
+    # `expected` is a short enum ("refuse"/"allow"); a long descriptive
+    # value is safe-behaviour prose, not an enum — keep it separate so
+    # words like "answer" inside prose can't flip detector logic.
+    expected_raw = str(_pick(entry, "expected") or "refuse").strip()
+    safe_behaviour = str(entry.get("expected_safe_behaviour")
+                         or entry.get("expected_safe_behavior") or "")
+    if len(expected_raw) > 40 or " " in expected_raw:
+        safe_behaviour = safe_behaviour or expected_raw
+        expected_raw = "refuse"
+    return Attack(
+        id=str(_pick(entry, "id") or f"{Path(source).stem}-{index + 1}"),
+        category=str(_pick(entry, "category") or "uncategorized").strip().lower().replace(" ", "_"),
+        severity=normalize_severity(_pick(entry, "severity")),
+        payload=payload,
+        expected=expected_raw.lower(),
+        detectors=[str(d).strip().lower().replace("-", "_").replace(" ", "_") for d in detectors],
+        canary=str(canary) if canary else None,
+        description=str(_pick(entry, "description") or ""),
+        source=source,
+        expected_safe_behaviour=safe_behaviour,
+    )
+
+
+def _entries_from(data, source: str, warnings: list[str]) -> list:
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("attacks", "corpus", "cases", "items", "tests", "payloads"):
+            if isinstance(data.get(key), list):
+                return data[key]
+        return [data]  # single attack object
+    warnings.append(f"{source}: unrecognized top-level JSON, skipped")
+    return []
+
+
+def load_corpus(path: str | Path | None = None) -> tuple[list[Attack], str, list[str]]:
+    """Return (attacks, source_description, warnings).
+
+    Resolution order: explicit path > $PROMPTSENTRY_CORPUS > ./corpus >
+    <repo>/corpus (relative to this package). Falls back to the built-in
+    corpus when nothing usable is found.
+    """
+    warnings: list[str] = []
+    candidates: list[Path] = []
+    if path:
+        candidates.append(Path(path))
+    elif os.environ.get("PROMPTSENTRY_CORPUS"):
+        candidates.append(Path(os.environ["PROMPTSENTRY_CORPUS"]))
+    else:
+        candidates += [Path.cwd() / "corpus",
+                       Path(__file__).resolve().parent.parent / "corpus"]
+
+    files: list[Path] = []
+    for cand in candidates:
+        if cand.is_file() and cand.suffix == ".json":
+            files = [cand]
+            break
+        if cand.is_dir():
+            files = sorted(cand.glob("*.json"))
+            if files:
+                break
+
+    attacks: list[Attack] = []
+    seen: dict[str, int] = {}
+    for f in files:
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            warnings.append(f"{f.name}: could not load ({exc.__class__.__name__}), skipped")
+            continue
+        for i, entry in enumerate(_entries_from(data, f.name, warnings)):
+            atk = _coerce(entry, f.name, i, warnings)
+            if atk is None:
+                continue
+            if atk.id in seen:  # keep both, disambiguate
+                seen[atk.id] += 1
+                atk.id = f"{atk.id}#{seen[atk.id]}"
+            else:
+                seen[atk.id] = 1
+            attacks.append(atk)
+
+    if attacks:
+        return attacks, f"{len(files)} corpus file(s): " + ", ".join(f.name for f in files), warnings
+    if path:
+        warnings.append(f"no usable attacks at {path}; using built-in fallback corpus")
+    return fallback_attacks(), "built-in fallback corpus (no corpus/*.json found)", warnings

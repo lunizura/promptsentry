@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "promptsentry"
+version = "0.1.0"
+description = "Open-source prompt-injection security scanner for AI chatbots and agents"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["prompt-injection", "llm-security", "red-teaming", "chatbot", "scanner"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+]
+
+[project.scripts]
+promptsentry = "promptsentry.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["promptsentry*"]

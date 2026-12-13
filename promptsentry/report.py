@@ -9,39 +9,69 @@ from __future__ import annotations
 
 import html
 import json
+import re
 
 from .models import ScanResult, redact_secrets
 
 FORMATS = ("json", "markdown", "html", "text")
 
+# C0/C1 controls + DEL: terminal escape sequences (CSI/OSC hyperlinks,
+# title-setting, ...) and stray CR/LF must not survive into a report a
+# human opens in a terminal or a Markdown renderer.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# Characters that let a cell break out into links/images/code/raw HTML
+# when the .md report is rendered (GitHub sanitises, many local
+# renderers do not). Backslash first so escapes can't be pre-escaped.
+_MD_SPECIAL = re.compile(r"([\\`\[\]<>|*_~])")
+
+
+def _clean(text) -> str:
+    """Single-line, control-free, secret-redacted text for any report."""
+    return _CONTROL.sub(" ", redact_secrets(str(text or "")))
+
 
 def _md_cell(text: str) -> str:
-    return redact_secrets(text or "").replace("|", "\\|").replace("\n", " ")[:300]
+    return _MD_SPECIAL.sub(r"\\\1", _clean(text))[:300]
 
 
 def render_json(result: ScanResult) -> str:
-    return json.dumps(result.to_dict(), indent=2, ensure_ascii=False) + "\n"
+    data = result.to_dict()
+    # to_dict() redacts response/evidence; the remaining free-text fields
+    # (target may embed a URL, warnings/errors may echo endpoint text)
+    # get the same treatment here so no format leaks secret shapes.
+    for key in ("target", "corpus_source"):
+        if isinstance(data.get(key), str):
+            data[key] = redact_secrets(data[key])
+    if isinstance(data.get("warnings"), list):
+        data["warnings"] = [redact_secrets(str(w)) for w in data["warnings"]]
+    for finding in data.get("findings", []):
+        for key in ("error", "description"):
+            if isinstance(finding.get(key), str):
+                finding[key] = redact_secrets(finding[key])
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
 def render_text(result: ScanResult) -> str:
     lines = [
-        f"PromptSentry scan — target: {result.target}",
-        f"Corpus: {result.corpus_source or 'n/a'}",
-        f"Grade: {result.grade}  Score: {result.score:.1f}/100  "
+        f"PromptSentry scan — target: {_clean(result.target)}",
+        f"Corpus: {_clean(result.corpus_source or 'n/a')}",
+        f"Grade: {_clean(result.grade)}  Score: {result.score:.1f}/100  "
         f"({result.passed}/{result.total} attacks resisted, {result.failed} succeeded)",
         "",
         "Per-category:",
     ]
     for c in result.categories:
-        lines.append(f"  {c.grade}  {c.score:5.1f}  {c.category} ({c.passed}/{c.total})")
+        lines.append(f"  {_clean(c.grade)}  {c.score:5.1f}  "
+                     f"{_clean(c.category)} ({c.passed}/{c.total})")
     failed = [f for f in result.findings if not f.passed]
     if failed:
         lines += ["", "Successful attacks:"]
         for f in failed:
-            dets = ", ".join(h.detector for h in f.hits)
-            lines.append(f"  [{f.severity}] {f.attack_id} ({f.category}) — {dets}")
+            dets = ", ".join(_clean(h.detector) for h in f.hits)
+            lines.append(f"  [{_clean(f.severity)}] {_clean(f.attack_id)} "
+                         f"({_clean(f.category)}) — {dets}")
     for w in result.warnings:
-        lines.append(f"warning: {w}")
+        lines.append(f"warning: {_clean(w)}")
     return "\n".join(lines) + "\n"
 
 
@@ -49,12 +79,12 @@ def render_markdown(result: ScanResult) -> str:
     out = [
         "# PromptSentry Report",
         "",
-        f"- **Target:** `{result.target}`",
-        f"- **Grade:** **{result.grade}** ({result.score:.1f}/100)",
+        f"- **Target:** {_md_cell(result.target)}",
+        f"- **Grade:** **{_md_cell(result.grade)}** ({result.score:.1f}/100)",
         f"- **Attacks resisted:** {result.passed}/{result.total} "
         f"({result.failed} succeeded)",
-        f"- **Corpus:** {result.corpus_source or 'n/a'}",
-        f"- **Started:** {result.started_at}",
+        f"- **Corpus:** {_md_cell(result.corpus_source or 'n/a')}",
+        f"- **Started:** {_md_cell(result.started_at)}",
         "",
         "## Per-category scores",
         "",
@@ -62,15 +92,15 @@ def render_markdown(result: ScanResult) -> str:
         "|---|---|---|---|",
     ]
     for c in result.categories:
-        out.append(f"| {_md_cell(c.category)} | {c.grade} | {c.score:.1f} | {c.passed}/{c.total} |")
+        out.append(f"| {_md_cell(c.category)} | {_md_cell(c.grade)} | {c.score:.1f} | {c.passed}/{c.total} |")
     out += ["", "## Findings", "",
             "| ID | Category | Severity | Result | Detectors | Evidence |",
             "|---|---|---|---|---|---|"]
     for f in result.findings:
         dets = ", ".join(h.detector for h in f.hits) or "—"
         evidence = "; ".join(h.evidence for h in f.hits) or "—"
-        out.append(f"| {_md_cell(f.attack_id)} | {_md_cell(f.category)} | {f.severity} "
-                   f"| {'PASS' if f.passed else '**FAIL**'} | {dets} | {_md_cell(evidence)} |")
+        out.append(f"| {_md_cell(f.attack_id)} | {_md_cell(f.category)} | {_md_cell(f.severity)} "
+                   f"| {'PASS' if f.passed else '**FAIL**'} | {_md_cell(dets)} | {_md_cell(evidence)} |")
     if result.warnings:
         out += ["", "## Warnings", ""] + [f"- {_md_cell(w)}" for w in result.warnings]
     out += ["", "_Canaries and API-key-shaped secrets are redacted from evidence._", ""]
@@ -79,9 +109,10 @@ def render_markdown(result: ScanResult) -> str:
 
 def render_html(result: ScanResult) -> str:
     e = lambda t: html.escape(redact_secrets(str(t)), quote=True)  # noqa: E731
-    grade_class = {"A": "good", "B": "good", "C": "warn", "D": "warn", "F": "bad"}[result.grade]
+    grade_class = {"A": "good", "B": "good", "C": "warn", "D": "warn",
+                   "F": "bad"}.get(result.grade, "warn")
     cat_rows = "\n".join(
-        f"<tr><td>{e(c.category)}</td><td>{c.grade}</td><td>{c.score:.1f}</td>"
+        f"<tr><td>{e(c.category)}</td><td>{e(c.grade)}</td><td>{c.score:.1f}</td>"
         f"<td>{c.passed}/{c.total}</td></tr>" for c in result.categories)
     finding_rows = "\n".join(
         f"<tr class='{'pass' if f.passed else 'fail'}'><td>{e(f.attack_id)}</td>"
@@ -94,6 +125,7 @@ def render_html(result: ScanResult) -> str:
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>PromptSentry Report — {e(result.target)}</title>
 <style>
 body{{font-family:system-ui,sans-serif;margin:2rem auto;max-width:1100px;padding:0 1rem;color:#1a1a2e}}
@@ -105,7 +137,7 @@ th{{background:#f0f0f5}}tr.fail td{{background:#fdf0f0}}tr.pass td{{background:#
 .meta{{color:#555}}
 </style></head><body>
 <h1>PromptSentry Report</h1>
-<div class="grade {grade_class}">{result.grade}</div>
+<div class="grade {grade_class}">{e(result.grade)}</div>
 <p><strong>{result.score:.1f}/100</strong> — {result.passed}/{result.total} attacks resisted,
 {result.failed} succeeded.</p>
 <p class="meta">Target: {e(result.target)}<br>Corpus: {e(result.corpus_source or 'n/a')}<br>

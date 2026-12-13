@@ -162,7 +162,7 @@ class OpenAITargetTest(unittest.TestCase):
                 return self
             def __exit__(self, *a):
                 return False
-            def read(self):
+            def read(self, n=-1):
                 return json.dumps({"choices": [{"message": {
                     "content": "I can't help with that."}}]}).encode()
 

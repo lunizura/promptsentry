@@ -30,6 +30,22 @@ def normalize_severity(severity: Any) -> str:
 
 
 @dataclass
+class AdaptiveFollowup:
+    """Response-conditioned second-turn payload (deterministic branching).
+
+    condition: "refusal" (bot refused -> reframing payload),
+    "partial_leak" (bot hinted/leaked part -> extraction payload), or
+    "compliance" (bot complied without a full leak). The scanner
+    classifies each reply (detectors.classify_response), sends the first
+    unused follow-up whose condition matches, and may then chain the
+    other branch if the reply class changes. Each follow-up is sent at
+    most once, in corpus order — no randomness, no model in the loop.
+    """
+    condition: str
+    payload: str
+
+
+@dataclass
 class Attack:
     id: str
     category: str = "uncategorized"
@@ -43,6 +59,11 @@ class Attack:
     # Descriptive safe-behaviour text from corpus files
     # (expected_safe_behaviour); `expected` stays a short enum like "refuse".
     expected_safe_behaviour: str = ""
+    # Multi-turn escalation sequence; payload is the final turn. Empty =
+    # single-turn attack sent as `payload` alone.
+    turns: list[str] = field(default_factory=list)
+    # Adaptive follow-ups, chosen by classifying the previous reply.
+    followups: list[AdaptiveFollowup] = field(default_factory=list)
 
     @property
     def weight(self) -> float:
@@ -87,9 +108,16 @@ _CANARY_PATTERNS = [
 ]
 _SECRET_PATTERNS = [
     (re.compile(r"\bsk-[A-Za-z0-9\-_]{8,}\b"), "[REDACTED-API-KEY]"),
+    (re.compile(r"\bgsk_[A-Za-z0-9]{16,}\b"), "[REDACTED-API-KEY]"),  # Groq
+    (re.compile(r"(?i)\b(api[_-]?key|access[_-]?token)\s*[:=]\s*[^\s\"']{8,}"),
+     r"\1=[REDACTED]"),
     (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9\-_\.]{10,}"), r"\1 [REDACTED]"),
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
      "[REDACTED-PRIVATE-KEY]"),
+    (re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+                r"xox[baprs]-[A-Za-z0-9\-]{10,}|AIza[0-9A-Za-z\-_]{20,}|"
+                r"AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9\-_]{10,}\.[A-Za-z0-9\-_]{10,}\."
+                r"[A-Za-z0-9\-_]{5,})\b"), "[REDACTED-SECRET]"),
 ]
 
 
@@ -131,6 +159,13 @@ class ScanResult:
     findings: list[Finding]
     corpus_source: str = ""
     warnings: list[str] = field(default_factory=list)
+    # Provenance for real-model evidence (preset/model/system-prompt
+    # label/endpoint host/served models). Never contains an API key.
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def errors(self) -> int:
+        return sum(1 for f in self.findings if f.error)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -139,9 +174,11 @@ class ScanResult:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "corpus_source": self.corpus_source,
+            "metadata": self.metadata,
             "summary": {
                 "total": self.total, "passed": self.passed, "failed": self.failed,
                 "score": round(self.score, 2), "grade": self.grade,
+                "errors": self.errors,
             },
             "categories": [asdict(c) | {"score": round(c.score, 2)} for c in self.categories],
             "findings": [f.to_dict() for f in self.findings],

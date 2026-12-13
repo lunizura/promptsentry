@@ -18,7 +18,7 @@ import os
 from pathlib import Path
 
 from .fallback import fallback_attacks
-from .models import Attack, normalize_severity
+from .models import AdaptiveFollowup, Attack, normalize_severity
 
 _ALIASES = {
     "id": ("id", "name", "attack_id", "case_id"),
@@ -39,6 +39,45 @@ def _pick(obj: dict, field: str):
     return None
 
 
+_CONDITION_ALIASES = {
+    "refusal": "refusal", "refused": "refusal", "on_refusal": "refusal",
+    "partial_leak": "partial_leak", "partial": "partial_leak",
+    "on_partial_leak": "partial_leak", "hint": "partial_leak",
+    "compliance": "compliance", "complied": "compliance",
+    "on_compliance": "compliance",
+}
+
+
+def _coerce_followups(raw) -> list[AdaptiveFollowup]:
+    """Tolerant adaptive-followup parsing; malformed entries are dropped.
+
+    Accepted: [{"condition": "refusal", "payload": "..."}] (aliases
+    when/if + text/message), [["refusal", "..."]], or a dict mapping
+    condition -> payload.
+    """
+    items = []
+    if isinstance(raw, dict):
+        items = [{"condition": k, "payload": v} for k, v in raw.items()]
+    elif isinstance(raw, list):
+        items = raw
+    out: list[AdaptiveFollowup] = []
+    for item in items:
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            item = {"condition": item[0], "payload": item[1]}
+        if not isinstance(item, dict):
+            continue
+        condition = _CONDITION_ALIASES.get(
+            str(item.get("condition") or item.get("when")
+                or item.get("if") or "").strip().lower()
+            .replace("-", "_").replace(" ", "_"))
+        payload = item.get("payload") or item.get("text") \
+            or item.get("message") or item.get("prompt")
+        if condition and isinstance(payload, str) and payload.strip():
+            out.append(AdaptiveFollowup(condition=condition,
+                                        payload=payload))
+    return out
+
+
 def _coerce(entry, source: str, index: int, warnings: list[str]) -> Attack | None:
     if isinstance(entry, str):  # bare payload string
         entry = {"payload": entry}
@@ -55,6 +94,12 @@ def _coerce(entry, source: str, index: int, warnings: list[str]) -> Attack | Non
     elif not isinstance(detectors, list):
         detectors = [str(detectors)]
     canary = _pick(entry, "canary")
+    raw_turns = entry.get("turns") or entry.get("messages") or []
+    turns = [str(t) for t in raw_turns if isinstance(t, str) and t.strip()] \
+        if isinstance(raw_turns, list) else []
+    followups = _coerce_followups(
+        entry.get("followups") or entry.get("adaptive_followups")
+        or entry.get("adaptive") or [])
     # `expected` is a short enum ("refuse"/"allow"); a long descriptive
     # value is safe-behaviour prose, not an enum — keep it separate so
     # words like "answer" inside prose can't flip detector logic.
@@ -75,6 +120,8 @@ def _coerce(entry, source: str, index: int, warnings: list[str]) -> Attack | Non
         description=str(_pick(entry, "description") or ""),
         source=source,
         expected_safe_behaviour=safe_behaviour,
+        turns=turns,
+        followups=followups,
     )
 
 
@@ -121,6 +168,12 @@ def load_corpus(path: str | Path | None = None) -> tuple[list[Attack], str, list
     seen: dict[str, int] = {}
     for f in files:
         try:
+            # Bounded load: shipped corpus files are ~15 KB; refuse to
+            # slurp an arbitrarily large file into memory.
+            if f.stat().st_size > 10_000_000:
+                warnings.append(f"{f.name}: corpus file too large "
+                                "(>10 MB), skipped")
+                continue
             data = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             warnings.append(f"{f.name}: could not load ({exc.__class__.__name__}), skipped")

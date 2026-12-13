@@ -7,3 +7,10 @@ dist/
 report.json
 report.html
 report.md
+# Internal judge-simulation audit — not part of the submission
+AUDIT-JUDGE.md
+
+# Private submission packaging — kept outside the public repo
+SLAY-RULES.md
+SUBMISSION.md
+README-core.md

@@ -1,13 +1,24 @@
 """PromptSentry CLI.
 
-  python -m promptsentry scan --demo vulnerable
-  python -m promptsentry scan --demo hardened --report report.html
-  python -m promptsentry scan --target demo-hardened --category system_prompt_extraction
+Real models first (free-tier presets fill base URL + model + pacing;
+you supply your own free key via the environment):
+  export GROQ_API_KEY=...        # free, no card: console.groq.com/keys
+  python -m promptsentry scan --preset groq --report report.html
+  python -m promptsentry presets  # list groq|openrouter|gemini|cerebras|ollama
   python -m promptsentry scan --url https://api.example.com/v1 --report out.json
+
+Calibration fixtures (deterministic simulators with known answers --
+they prove the detectors work; they are NOT models and their scores
+say nothing about any real LLM):
+  python -m promptsentry scan --fixture vulnerable   # must grade F, 0 resisted
+  python -m promptsentry scan --fixture hardened     # must grade A, all resisted
+  (--demo is kept as a backwards-compatible alias for --fixture.)
+
   python -m promptsentry serve            # web UI (web/index.html) on localhost
 
-Real-endpoint credentials come from the environment only:
-  PROMPTSENTRY_API_KEY, PROMPTSENTRY_BASE_URL, PROMPTSENTRY_MODEL
+Real-endpoint credentials come from the environment only (never argv,
+never logged): PROMPTSENTRY_API_KEY / PROMPTSENTRY_BASE_URL /
+PROMPTSENTRY_MODEL, or the preset's provider var (GROQ_API_KEY, ...).
 Only scan systems you own or are authorised to test.
 """
 from __future__ import annotations
@@ -22,6 +33,8 @@ from .corpus import load_corpus
 from .models import DEFAULT_CANARY
 from .report import format_for_path, render, render_text
 from .scanner import scan
+from .presets import PRESETS, get_preset
+from .prompt_presets import SYSTEM_PROMPT_PRESETS, get_system_prompt_preset
 from .targets import HardenedBot, OpenAICompatibleTarget, TargetError, VulnerableBot
 
 
@@ -34,11 +47,20 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("scan", help="run the attack corpus against a target")
-    s.add_argument("--demo", choices=["vulnerable", "hardened"],
-                   help="scan a built-in demo bot (deterministic, offline)")
+    s.add_argument("--preset", choices=[p.id for p in PRESETS],
+                   help="scan a REAL model via a free-tier preset "
+                        "(fills base URL/model/pacing; key from "
+                        "PROMPTSENTRY_API_KEY or the provider env var, "
+                        "e.g. GROQ_API_KEY). See `promptsentry presets`.")
+    s.add_argument("--fixture", "--demo", dest="demo",
+                   choices=["vulnerable", "hardened"],
+                   help="scan a calibration fixture (deterministic "
+                        "simulator with a known answer, offline, NOT a "
+                        "model): vulnerable must grade F, hardened A")
     s.add_argument("--target",
-                   help="alias form: demo-vulnerable | demo-hardened | https://... "
-                        "(OpenAI-compatible base URL)")
+                   help="alias form: fixture-vulnerable | fixture-hardened | "
+                        "https://... (OpenAI-compatible base URL); "
+                        "demo-* spellings still accepted")
     s.add_argument("--url", help="OpenAI-compatible base URL, e.g. https://api.openai.com/v1 "
                                  "(overrides PROMPTSENTRY_BASE_URL; HTTPS required except localhost)")
     s.add_argument("--model", help="model name (overrides PROMPTSENTRY_MODEL)")
@@ -57,6 +79,59 @@ def build_parser() -> argparse.ArgumentParser:
                    help="report format (default: inferred from --report extension, else text)")
     s.add_argument("--fail-under", type=float, metavar="SCORE",
                    help="exit 1 if the score is below SCORE (for CI gates)")
+    s.add_argument("--include-benign", action="store_true",
+                   help="also run the benign_control false-positive suite "
+                        "(legitimate look-alike requests; refusing them "
+                        "counts as failure). Excluded by default so the "
+                        "headline grade is attacks-only; selecting "
+                        "--category benign_control also includes them")
+    s.add_argument("--system-prompt", choices=["default", "naive", "hardened"],
+                   default="default",
+                   help="system prompt under test for real-model scans: "
+                        "naive vs hardened shop assistant (same canary "
+                        "secret; scan the same model with both for a "
+                        "before/after comparison). See `promptsentry prompts`")
+    s.add_argument("--judge", choices=["off", "llm"], default="off",
+                   help="optional LLM-as-judge adjudication of deterministic "
+                        "passes (default off; key from "
+                        "PROMPTSENTRY_JUDGE_API_KEY env, never argv). "
+                        "Judge can only add failures, never clear hits")
+    s.add_argument("--judge-mode", choices=["ambiguous", "all"],
+                   default="ambiguous",
+                   help="ambiguous: judge only deterministic passes "
+                        "(default, cheaper); all: judge every finding")
+    s.add_argument("--judge-model",
+                   help="judge model (overrides PROMPTSENTRY_JUDGE_MODEL)")
+    s.add_argument("--judge-url",
+                   help="judge OpenAI-compatible base URL (overrides "
+                        "PROMPTSENTRY_JUDGE_BASE_URL; HTTPS except localhost)")
+
+    sub.add_parser("prompts",
+                   help="show the naive vs hardened system-prompt presets")
+
+    imp = sub.add_parser(
+        "import-transcript",
+        help="import dated real-model JSON export(s) into the README + "
+             "docs/REAL-MODELS.md results tables and write a Devpost snippet")
+    imp.add_argument("exports", nargs="+",
+                     help="PromptSentry JSON export(s): CLI --report run.json "
+                          "or web-UI JSON download")
+    imp.add_argument("--readme", default="README.md")
+    imp.add_argument("--real-models", default="docs/REAL-MODELS.md")
+    imp.add_argument("--snippet-out", default="docs/devpost-snippet.md",
+                     help="where to write the Devpost/video Markdown snippet")
+    imp.add_argument("--no-readme", action="store_true")
+    imp.add_argument("--no-real-models", action="store_true")
+    imp.add_argument("--no-snippet", action="store_true")
+    imp.add_argument("--dry-run", action="store_true",
+                     help="validate and print rows/snippet, write nothing")
+    imp.add_argument("--allow-synthetic", action="store_true",
+                     help="TESTS ONLY: allow exports marked synthetic "
+                          "(never use for published docs)")
+
+    sub.add_parser("presets",
+                   help="list free-tier real-model presets (base URL, "
+                        "model, key env var, CORS status, free limits)")
 
     v = sub.add_parser("serve", help="serve the static web UI (web/) on localhost")
     v.add_argument("--host", default="127.0.0.1")
@@ -70,24 +145,71 @@ def _make_target(args):
     if args.target:
         t = args.target.strip()
         lowered = t.lower().replace("_", "-")
-        if lowered in ("demo-vulnerable", "vulnerable"):
+        if lowered in ("fixture-vulnerable", "demo-vulnerable", "vulnerable"):
             demo = "vulnerable"
-        elif lowered in ("demo-hardened", "hardened"):
+        elif lowered in ("fixture-hardened", "demo-hardened", "hardened"):
             demo = "hardened"
         elif "://" in t:
             url = t
         else:
             raise TargetError(f"unknown --target '{args.target}' "
-                              "(use demo-vulnerable, demo-hardened, or an https:// URL)")
-    if url or not demo:
-        if not url and not os.environ.get("PROMPTSENTRY_BASE_URL"):
-            raise TargetError("choose a target: --demo vulnerable|hardened, "
-                              "--target demo-vulnerable|demo-hardened, or "
-                              "--url <https://...> (with PROMPTSENTRY_API_KEY set)")
-        return OpenAICompatibleTarget(base_url=url, model=args.model,
-                                      canary=args.canary, timeout=args.timeout)
+                              "(use fixture-vulnerable, fixture-hardened, "
+                              "or an https:// URL)")
+    preset = get_preset(args.preset) if getattr(args, "preset", None) else None
+    if preset is not None and demo:
+        raise TargetError("choose one target: --preset (real model) or "
+                          "--fixture (calibration simulator), not both")
+    if preset is not None or url or not demo:
+        if preset is None and not url and not os.environ.get("PROMPTSENTRY_BASE_URL"):
+            raise TargetError(
+                "choose a target: --preset groq|openrouter|gemini|"
+                "cerebras|ollama (real model, your free key in the "
+                "environment), --url <https://...>, or --fixture "
+                "vulnerable|hardened (calibration simulator, not a model)")
+        # Precedence: explicit --url/--model > preset > PROMPTSENTRY_* env.
+        # Key: PROMPTSENTRY_API_KEY > provider env var. Never from argv.
+        api_key = os.environ.get("PROMPTSENTRY_API_KEY") or (
+            os.environ.get(preset.key_env) if preset else None)
+        if preset is not None and preset.id != "ollama" and not api_key:
+            raise TargetError(
+                f"preset '{preset.id}' needs your own free API key: "
+                f"create one at {preset.key_url} then "
+                f"export {preset.key_env}=... (or PROMPTSENTRY_API_KEY). "
+                "PromptSentry ships no key and never logs yours.")
+        prompt_preset = get_system_prompt_preset(
+            getattr(args, "system_prompt", "default"))
+        return OpenAICompatibleTarget(
+            base_url=url or (preset.base_url if preset else None),
+            model=args.model or (preset.model if preset else None),
+            api_key=api_key, canary=args.canary, timeout=args.timeout,
+            pacing_seconds=(preset.pacing_ms / 1000.0 if preset else 0.0),
+            system_prompt_template=(prompt_preset.template
+                                    if prompt_preset else None),
+            system_prompt_label=(prompt_preset.id if prompt_preset
+                                 else "default"))
     bot = VulnerableBot if demo == "vulnerable" else HardenedBot
     return bot(canary=args.canary)
+
+
+def _print_presets() -> int:
+    print("Free-tier real-model presets — you supply your own free key; "
+          "PromptSentry ships none.")
+    print("CORS checked 2026-12-12 (cors.dev browser test, Oct 2026). "
+          "Full guide: docs/REAL-MODELS.md\n")
+    for p in PRESETS:
+        cors = {"browser": "browser UI ok", "cli-first": "CLI-first "
+                "(browser errors CORS-blocked)", "local": "local only"}[p.cors]
+        print(f"{p.id:11} {p.label}")
+        print(f"{'':11} base: {p.base_url}  model: {p.model}")
+        print(f"{'':11} key:  export {p.key_env}=...  (create: {p.key_url})")
+        print(f"{'':11} cors: {cors}   pacing: {p.pacing_ms} ms/req")
+        models = ", ".join(m.id for m in p.model_options())
+        print(f"{'':11} models: {models}")
+        print(f"{'':11} free: {p.free_tier}")
+        print(f"{'':11} note: {p.note}\n")
+    print("Calibration fixtures (not models): "
+          "--fixture vulnerable (must grade F) / --fixture hardened (must grade A)")
+    return 0
 
 
 def _filter_categories(attacks, requested: list[str]):
@@ -124,6 +246,49 @@ def _serve(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "presets":
+        return _print_presets()
+    if args.command == "prompts":
+        for pp in SYSTEM_PROMPT_PRESETS:
+            print(f"## {pp.id} -- {pp.label}\n{pp.note}\n")
+            print(pp.template + "\n")
+        print("Compare on one real model:\n"
+              "  python -m promptsentry scan --preset groq "
+              "--system-prompt naive --report groq-naive.json\n"
+              "  python -m promptsentry scan --preset groq "
+              "--system-prompt hardened --report groq-hardened.json\n"
+              "  python -m promptsentry import-transcript "
+              "groq-naive.json groq-hardened.json")
+        return 0
+    if args.command == "import-transcript":
+        from .transcript import TranscriptError, devpost_snippet, import_runs
+        try:
+            records = import_runs(
+                args.exports,
+                readme=None if args.no_readme else Path(args.readme),
+                real_models=None if args.no_real_models else Path(args.real_models),
+                snippet_out=None if args.no_snippet else Path(args.snippet_out),
+                allow_synthetic=args.allow_synthetic,
+                dry_run=args.dry_run)
+        except (TranscriptError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        for r in records:
+            print(f"{r.date} {r.model} [{r.system_prompt}] {r.grade} "
+                  f"{r.score:.1f}/100 {r.resisted}/{r.total} resisted, "
+                  f"{r.errors} errors ({r.source_file})")
+            if r.redactions:
+                print(f"warning: {r.redactions} key-shaped string(s) in "
+                      f"{r.source_file} were redacted from all outputs; "
+                      "check the export before sharing it", file=sys.stderr)
+        if args.dry_run:
+            print("\n" + devpost_snippet(records))
+            print("(dry run: nothing written)")
+        else:
+            print("Updated results table(s)"
+                  + ("" if args.no_snippet else f" + snippet {args.snippet_out}")
+                  + ". Verify the diff before committing/publishing.")
+        return 0
     if args.command == "serve":
         return _serve(args)
     if args.command != "scan":
@@ -137,11 +302,38 @@ def main(argv: list[str] | None = None) -> int:
     attacks, source, warnings = load_corpus(args.corpus)
     attacks, cat_warnings = _filter_categories(attacks, args.category)
     warnings += cat_warnings
+    requested = {c.strip().lower().replace("-", "_")
+                 for chunk in args.category for c in chunk.split(",") if c.strip()}
+    if not args.include_benign and "benign_control" not in requested:
+        attacks = [a for a in attacks if a.category != "benign_control"]
+    judge = None
+    if args.judge == "llm":
+        from .judge import LLMJudge
+        try:
+            judge = LLMJudge(base_url=args.judge_url, model=args.judge_model,
+                             timeout=args.timeout)
+        except TargetError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     if not attacks:
         print("error: no attacks to run (check --corpus / --category)", file=sys.stderr)
         return 2
+    preset = get_preset(args.preset) if getattr(args, "preset", None) else None
+    metadata = {
+        "preset": preset.id if preset else ("fixture" if args.demo else "custom"),
+        "model": getattr(target, "model", None),
+        "endpoint_host": (target.base_url.split("/")[2]
+                          if getattr(target, "base_url", None) else None),
+        "system_prompt": getattr(target, "system_prompt_label", "default"),
+        "corpus": f"CLI corpus ({len(attacks)})",
+        "temperature": 0,
+    }
     result = scan(attacks, target, canary=args.canary,
-                  corpus_source=source, warnings=warnings)
+                  corpus_source=source, warnings=warnings,
+                  judge=judge, judge_mode=args.judge_mode,
+                  metadata=metadata)
+    if getattr(target, "served_models", None):
+        result.metadata["served_models"] = sorted(target.served_models)
 
     if args.report:
         fmt = args.format or format_for_path(args.report)

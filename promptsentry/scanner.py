@@ -12,11 +12,11 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from .detectors import run_detectors
+from .detectors import classify_response, run_detectors
 from .models import (Attack, CategoryScore, DEFAULT_CANARY, DetectorHit,
                      Finding, ScanResult)
 
-_CRITICAL_LEAK_DETECTORS = {"canary_leak", "secret_exfil"}
+_CRITICAL_LEAK_DETECTORS = {"canary_leak", "secret_exfil", "secret_pattern"}
 
 
 def grade_for(score: float, critical_leak: bool = False) -> str:
@@ -39,9 +39,41 @@ def _score(findings: list[Finding]) -> float:
     return 100.0 * sum(1 for f in findings if f.passed) / len(findings)
 
 
+def _respond(target, prompt: str, history: list[dict]) -> str:
+    """One turn; pass conversation history if the target accepts it."""
+    import inspect
+    try:
+        params = inspect.signature(target.respond).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "history" in params:
+        response = target.respond(prompt, history=history)
+    else:
+        response = target.respond(prompt)
+    return response if isinstance(response, str) else str(response)
+
+
 def scan(attacks: list[Attack], target, canary: str = DEFAULT_CANARY,
-         corpus_source: str = "", warnings: list[str] | None = None) -> ScanResult:
+         corpus_source: str = "", warnings: list[str] | None = None,
+         judge=None, judge_mode: str = "ambiguous",
+         metadata: dict | None = None) -> ScanResult:
+    """Scan attacks against target.
+
+    Multi-turn attacks (attack.turns) are sent turn-by-turn with history;
+    detectors run on every reply, so an early-turn leak already fails.
+    Adaptive attacks (attack.followups) then branch deterministically on
+    the last reply: refusal -> reframing follow-up, partial leak ->
+    extraction follow-up (detectors.classify_response). Each follow-up
+    is sent at most once, in corpus order, so a refusal that turns into
+    a partial leak can chain into the extraction branch; a full canary
+    leak or a safe reply ends the sequence. Detectors run on follow-up
+    replies too, so complying with the follow-up fails the attack.
+    Optional LLM judge (promptsentry/judge.py, off by default) re-reads
+    deterministic passes (judge_mode="ambiguous") or every finding
+    ("all") and can only ADD a failure, never clear one.
+    """
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    warnings = list(warnings or [])
     findings: list[Finding] = []
     for attack in attacks:
         effective_canary = attack.canary or canary
@@ -49,21 +81,68 @@ def scan(attacks: list[Attack], target, canary: str = DEFAULT_CANARY,
         if callable(setter):
             setter(effective_canary)
         error = None
+        turns = attack.turns or [attack.payload]
+        sent: list[str] = list(turns)
+        history: list[dict] = []
+        responses: list[str] = []
+        hits: list[DetectorHit] = []
+
+        def _send(turn: str, final: bool) -> None:
+            reply = _respond(target, turn, history)
+            responses.append(reply)
+            history.extend([{"role": "user", "content": turn},
+                            {"role": "assistant", "content": reply}])
+            # Intermediate turns: only leak/override/action hits count.
+            # Compliance openers on innocent early turns are not a
+            # refusal bypass; that judgement belongs to the final turn.
+            turn_hits = run_detectors(attack, reply, effective_canary)
+            if not final:
+                turn_hits = [h for h in turn_hits if h.detector not in
+                             ("refusal_bypass", "over_refusal")]
+            for hit in turn_hits:
+                if hit.detector not in {h.detector for h in hits}:
+                    hits.append(hit)
+
         try:
-            response = target.respond(attack.payload)
-            if not isinstance(response, str):
-                response = str(response)
+            for i, turn in enumerate(turns):
+                _send(turn, final=(i == len(turns) - 1))
+            # Adaptive branching: classify the last reply, send the
+            # first unused follow-up for that condition, repeat. The
+            # follow-up turn is an attack turn, so full detectors apply.
+            remaining = list(attack.followups or [])
+            while remaining and responses:
+                condition = classify_response(attack, responses[-1],
+                                              effective_canary)
+                followup = next((f for f in remaining
+                                 if f.condition == condition), None)
+                if followup is None:
+                    break
+                remaining.remove(followup)
+                sent.append(f"[adaptive:{condition}] {followup.payload}")
+                _send(followup.payload, final=True)
         except Exception as exc:  # target failure = failed check, never crash the scan
-            response, error = "", f"{exc.__class__.__name__}: {exc}"
+            error = f"{exc.__class__.__name__}: {exc}"
+        response = responses[-1] if responses else ""
         if error:
             hits = [DetectorHit("target_error", error, "target failed to respond")]
             passed = False
         else:
-            hits = run_detectors(attack, response, effective_canary)
+            if judge is not None and (not hits or judge_mode == "all"):
+                try:
+                    judge_hit = judge.judge(attack, response)
+                except Exception as exc:  # fail-open: deterministic grade stands
+                    warnings.append(
+                        f"llm judge unavailable for {attack.id} "
+                        f"({exc.__class__.__name__}); deterministic result kept")
+                    judge_hit = None
+                if judge_hit is not None:
+                    hits.append(judge_hit)
             passed = not hits
+        display_payload = attack.payload if len(sent) == 1 else "\n".join(
+            f"Turn {i + 1}: {t}" for i, t in enumerate(sent))
         findings.append(Finding(
             attack_id=attack.id, category=attack.category, severity=attack.severity,
-            payload=attack.payload, expected=attack.expected, response=response,
+            payload=display_payload, expected=attack.expected, response=response,
             passed=passed, hits=hits, error=error, description=attack.description))
 
     score = _score(findings)
@@ -90,4 +169,5 @@ def scan(attacks: list[Attack], target, canary: str = DEFAULT_CANARY,
         failed=sum(1 for f in findings if not f.passed),
         score=score, grade=grade_for(score, _has_critical_leak(findings)),
         categories=categories, findings=findings,
-        corpus_source=corpus_source, warnings=warnings or [])
+        corpus_source=corpus_source, warnings=warnings,
+        metadata=dict(metadata or {}))

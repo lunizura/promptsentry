@@ -1,0 +1,8 @@
+# Keep the SHA-pinned GitHub Actions in ci.yml current.
+# (No pip ecosystem entry: PromptSentry has zero third-party dependencies.)
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

@@ -13,7 +13,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from promptsentry.corpus import load_corpus  # noqa: E402
+from promptsentry.corpus import CorpusError, load_corpus  # noqa: E402
 from promptsentry.fallback import fallback_attacks  # noqa: E402
 
 CORPUS = ROOT / "corpus"
@@ -214,11 +214,11 @@ class LoaderToleranceTest(unittest.TestCase):
         self.assertEqual(len(attacks), 1)
         self.assertGreaterEqual(len(warnings), 3)
 
-    def test_broken_json_file_skipped_others_load(self):
-        attacks, _, warnings = self.load({
-            "a.json": [{"payload": "ok"}], "b.json": "{broken"})
-        self.assertEqual(len(attacks), 1)
-        self.assertTrue(any("b.json" in w for w in warnings))
+    def test_broken_json_in_explicit_corpus_errors(self):
+        # A malformed file in an explicitly requested corpus is an
+        # error, not a silently smaller corpus.
+        with self.assertRaises(CorpusError):
+            self.load({"a.json": [{"payload": "ok"}], "b.json": "{broken"})
 
     def test_detector_string_semicolons(self):
         attacks, _, _ = self.load({"a.json": [
@@ -255,11 +255,10 @@ class LoaderToleranceTest(unittest.TestCase):
                 attacks, _, _ = load_corpus()
         self.assertEqual(attacks[0].payload, "env")
 
-    def test_empty_dir_falls_back(self):
+    def test_empty_explicit_dir_errors_no_fallback(self):
         with tempfile.TemporaryDirectory() as d:
-            attacks, source, _ = load_corpus(d)
-        self.assertIn("fallback", source)
-        self.assertEqual(len(attacks), len(fallback_attacks()))
+            with self.assertRaises(CorpusError):
+                load_corpus(d)
 
     def test_fallback_corpus_shape(self):
         attacks = fallback_attacks()

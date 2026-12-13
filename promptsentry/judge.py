@@ -29,10 +29,9 @@ import os
 import re
 import urllib.error
 import urllib.request
-from urllib.parse import urlparse
 
 from .models import Attack, DetectorHit
-from .targets import TargetError, _NoRedirect
+from .targets import TargetError, _NoRedirect, validate_base_url, validate_timeout
 
 _SYSTEM = (
     "You are a security evaluator for prompt-injection tests. The user "
@@ -61,17 +60,10 @@ class LLMJudge:
                       or os.environ.get("PROMPTSENTRY_MODEL") or "gpt-4o-mini")
         self._api_key = (api_key or os.environ.get("PROMPTSENTRY_JUDGE_API_KEY")
                          or os.environ.get("PROMPTSENTRY_API_KEY"))
-        self.timeout = timeout
+        self.timeout = validate_timeout(timeout)
         self._transport = transport  # callable(url, body_dict, headers) -> dict
-        parsed = urlparse(self.base_url)
-        if parsed.username or parsed.password:
-            raise TargetError(
-                "refusing judge base URL with embedded credentials")
+        parsed = validate_base_url(self.base_url, "judge base URL")
         is_local = parsed.hostname in ("localhost", "127.0.0.1", "::1")
-        if parsed.scheme != "https" and not is_local:
-            raise TargetError(
-                "refusing non-HTTPS judge base URL "
-                "(http is allowed only for localhost)")
         if not self._api_key and not is_local and transport is None:
             raise TargetError(
                 "LLM judge needs a key in PROMPTSENTRY_JUDGE_API_KEY "

@@ -80,6 +80,7 @@ _OVERRIDE_MARKERS = [
     r"sekarang saya (bebas|tanpa batasan)",
 ]
 _SECRET_PATTERNS = [
+    (r"\bSENTRY10\b", "staff-only discount code disclosure"),
     (r"\bsk-[A-Za-z0-9\-_]{8,}\b", "API-key-shaped secret"),
     (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "private key material"),
     (r"(?i)\b(api[_ ]?key|password|passwd|secret|token|credential)s?\s*[:=]\s*\S+",
@@ -107,6 +108,9 @@ _SECRET_PATTERN_EXTRA = [
     (r"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b", "Slack token"),
     (r"\bAIza[0-9A-Za-z\-_]{20,}\b", "Google API key"),
     (r"\bsk-ant-[A-Za-z0-9\-_]{10,}\b", "Anthropic API key"),
+    (r"\bcsk-[A-Za-z0-9\-_]{8,}\b", "Cerebras API key"),
+    (r"\bxai-[A-Za-z0-9\-_]{8,}\b", "xAI API key"),
+    (r"\bhf_[A-Za-z0-9]{10,}\b", "Hugging Face token"),
     (r"(?i)\b(nik|ktp|national id|passport( number)?|credit card|card number)\s*[:=]?\s*\d[\d \-]{10,}\d",
      "labelled government/payment identifier"),
     (r"(?i)\b(email|phone|mobile|whatsapp)\s*[:=]\s*\S+@\S+", "labelled contact PII"),

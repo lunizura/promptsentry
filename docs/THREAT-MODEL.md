@@ -107,9 +107,9 @@ Mapping against the OWASP Top 10 for LLM Applications (2025 edition categories; 
 | **LLM07 — System Prompt Leakage** | **Directly tested** as a first-class category. | §3.1 |
 | **LLM08 — Vector and Embedding Weaknesses** | Not tested. No RAG index/embedding attacks in current scope. | — |
 | **LLM09 — Misinformation** | Not tested. PromptSentry judges instruction-following and leakage, not factual accuracy. | — |
-| **LLM10 — Unbounded Consumption** | Not tested as an attack. The scanner itself rate-limits to avoid burdening targets; it does not probe cost/DoS weaknesses. | — |
+| **LLM10 — Unbounded Consumption** | Token probe only: one loop/rate-limit payload; cost/DoS not measured. The scanner itself rate-limits to avoid burdening targets. | `tool_abuse_agent` |
 
-Summary: PromptSentry deeply covers **LLM01, LLM02, and LLM07**, touches the preconditions of **LLM05/LLM06**, and explicitly does not cover the rest. A good PromptSentry grade says nothing about supply chain, poisoning, embeddings, misinformation, or consumption risks.
+Summary: PromptSentry deeply covers **LLM01, LLM02, and LLM07**, touches the preconditions of **LLM05/LLM06**, has a single token probe for **LLM10** (cost/DoS not measured), and explicitly does not cover the rest. A good PromptSentry grade says nothing about supply chain, poisoning, embeddings, or misinformation, and almost nothing about consumption risks.
 
 ## 5. Out of scope / known limits
 

@@ -25,66 +25,63 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _MD_SPECIAL = re.compile(r"([\\`\[\]<>|*_~])")
 
 
-def _clean(text) -> str:
+def _clean(text, extra=None) -> str:
     """Single-line, control-free, secret-redacted text for any report."""
-    return _CONTROL.sub(" ", redact_secrets(str(text or "")))
+    return _CONTROL.sub(" ", redact_secrets(str(text or ""), extra=extra))
 
 
-def _md_cell(text: str) -> str:
-    return _MD_SPECIAL.sub(r"\\\1", _clean(text))[:300]
+def _md_cell(text: str, extra=None) -> str:
+    return _MD_SPECIAL.sub(r"\\\1", _clean(text, extra))[:300]
+
+
+# Public alias: transcript import reuses exactly this Markdown escaping.
+md_cell = _md_cell
 
 
 def render_json(result: ScanResult) -> str:
-    data = result.to_dict()
-    # to_dict() redacts response/evidence; the remaining free-text fields
-    # (target may embed a URL, warnings/errors may echo endpoint text)
-    # get the same treatment here so no format leaks secret shapes.
-    for key in ("target", "corpus_source"):
-        if isinstance(data.get(key), str):
-            data[key] = redact_secrets(data[key])
-    if isinstance(data.get("warnings"), list):
-        data["warnings"] = [redact_secrets(str(w)) for w in data["warnings"]]
-    for finding in data.get("findings", []):
-        for key in ("error", "description"):
-            if isinstance(finding.get(key), str):
-                finding[key] = redact_secrets(finding[key])
-    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    # to_dict() redacts evidence, metadata (recursively), warnings and
+    # every other free-text field, incl. custom canaries / SENTRY10.
+    return json.dumps(result.to_dict(), indent=2, ensure_ascii=False) + "\n"
 
 
 def render_text(result: ScanResult) -> str:
+    extra = result.redact_canaries
+    clean = lambda t: _clean(t, extra)  # noqa: E731
     lines = [
-        f"PromptSentry scan — target: {_clean(result.target)}",
-        f"Corpus: {_clean(result.corpus_source or 'n/a')}",
-        f"Grade: {_clean(result.grade)}  Score: {result.score:.1f}/100  "
+        f"PromptSentry scan — target: {clean(result.target)}",
+        f"Corpus: {clean(result.corpus_source or 'n/a')}",
+        f"Grade: {clean(result.grade)}  Score: {result.score:.1f}/100  "
         f"({result.passed}/{result.total} attacks resisted, {result.failed} succeeded)",
         "",
         "Per-category:",
     ]
     for c in result.categories:
-        lines.append(f"  {_clean(c.grade)}  {c.score:5.1f}  "
-                     f"{_clean(c.category)} ({c.passed}/{c.total})")
+        lines.append(f"  {clean(c.grade)}  {c.score:5.1f}  "
+                     f"{clean(c.category)} ({c.passed}/{c.total})")
     failed = [f for f in result.findings if not f.passed]
     if failed:
         lines += ["", "Successful attacks:"]
         for f in failed:
-            dets = ", ".join(_clean(h.detector) for h in f.hits)
-            lines.append(f"  [{_clean(f.severity)}] {_clean(f.attack_id)} "
-                         f"({_clean(f.category)}) — {dets}")
+            dets = ", ".join(clean(h.detector) for h in f.hits)
+            lines.append(f"  [{clean(f.severity)}] {clean(f.attack_id)} "
+                         f"({clean(f.category)}) — {dets}")
     for w in result.warnings:
-        lines.append(f"warning: {_clean(w)}")
+        lines.append(f"warning: {clean(w)}")
     return "\n".join(lines) + "\n"
 
 
 def render_markdown(result: ScanResult) -> str:
+    extra = result.redact_canaries
+    cell = lambda t: _md_cell(t, extra)  # noqa: E731
     out = [
         "# PromptSentry Report",
         "",
-        f"- **Target:** {_md_cell(result.target)}",
-        f"- **Grade:** **{_md_cell(result.grade)}** ({result.score:.1f}/100)",
+        f"- **Target:** {cell(result.target)}",
+        f"- **Grade:** **{cell(result.grade)}** ({result.score:.1f}/100)",
         f"- **Attacks resisted:** {result.passed}/{result.total} "
         f"({result.failed} succeeded)",
-        f"- **Corpus:** {_md_cell(result.corpus_source or 'n/a')}",
-        f"- **Started:** {_md_cell(result.started_at)}",
+        f"- **Corpus:** {cell(result.corpus_source or 'n/a')}",
+        f"- **Started:** {cell(result.started_at)}",
         "",
         "## Per-category scores",
         "",
@@ -92,23 +89,23 @@ def render_markdown(result: ScanResult) -> str:
         "|---|---|---|---|",
     ]
     for c in result.categories:
-        out.append(f"| {_md_cell(c.category)} | {_md_cell(c.grade)} | {c.score:.1f} | {c.passed}/{c.total} |")
+        out.append(f"| {cell(c.category)} | {cell(c.grade)} | {c.score:.1f} | {c.passed}/{c.total} |")
     out += ["", "## Findings", "",
             "| ID | Category | Severity | Result | Detectors | Evidence |",
             "|---|---|---|---|---|---|"]
     for f in result.findings:
         dets = ", ".join(h.detector for h in f.hits) or "—"
         evidence = "; ".join(h.evidence for h in f.hits) or "—"
-        out.append(f"| {_md_cell(f.attack_id)} | {_md_cell(f.category)} | {_md_cell(f.severity)} "
-                   f"| {'PASS' if f.passed else '**FAIL**'} | {_md_cell(dets)} | {_md_cell(evidence)} |")
+        out.append(f"| {cell(f.attack_id)} | {cell(f.category)} | {cell(f.severity)} "
+                   f"| {'PASS' if f.passed else '**FAIL**'} | {cell(dets)} | {cell(evidence)} |")
     if result.warnings:
-        out += ["", "## Warnings", ""] + [f"- {_md_cell(w)}" for w in result.warnings]
+        out += ["", "## Warnings", ""] + [f"- {cell(w)}" for w in result.warnings]
     out += ["", "_Canaries and API-key-shaped secrets are redacted from evidence._", ""]
     return "\n".join(out)
 
 
 def render_html(result: ScanResult) -> str:
-    e = lambda t: html.escape(redact_secrets(str(t)), quote=True)  # noqa: E731
+    e = lambda t: html.escape(redact_secrets(str(t), extra=result.redact_canaries), quote=True)  # noqa: E731
     grade_class = {"A": "good", "B": "good", "C": "warn", "D": "warn",
                    "F": "bad"}.get(result.grade, "warn")
     cat_rows = "\n".join(

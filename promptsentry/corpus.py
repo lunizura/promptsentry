@@ -9,7 +9,11 @@ Tolerated variations: a top-level dict wrapping the list under
 attacks/corpus/cases/items/tests, a single attack object, and field aliases
 (prompt/input/attack/text for payload, type for category, risk for severity,
 checks for detectors, expectation/expected_behavior for expected, ...).
-Invalid entries are skipped with a warning, never a crash.
+Invalid entries are skipped with a warning. But an *explicitly*
+requested corpus (``--corpus`` / ``$PROMPTSENTRY_CORPUS``) that is
+missing, empty, or malformed raises :class:`CorpusError` instead of
+silently falling back to a different corpus than the user asked for;
+the built-in fallback is only for the default (no corpus found) case.
 """
 from __future__ import annotations
 
@@ -19,6 +23,10 @@ from pathlib import Path
 
 from .fallback import fallback_attacks
 from .models import AdaptiveFollowup, Attack, normalize_severity
+
+
+class CorpusError(ValueError):
+    """An explicitly requested corpus is missing/empty/malformed."""
 
 _ALIASES = {
     "id": ("id", "name", "attack_id", "case_id"),
@@ -141,28 +149,44 @@ def load_corpus(path: str | Path | None = None) -> tuple[list[Attack], str, list
     """Return (attacks, source_description, warnings).
 
     Resolution order: explicit path > $PROMPTSENTRY_CORPUS > ./corpus >
-    <repo>/corpus (relative to this package). Falls back to the built-in
-    corpus when nothing usable is found.
+    <repo>/corpus (relative to this package). An explicit path (argument
+    or env var) that is missing, empty, or malformed raises CorpusError
+    -- silently scanning a different corpus than requested would make
+    the grade meaningless. Only the default lookup falls back to the
+    built-in corpus when nothing usable is found.
     """
     warnings: list[str] = []
-    candidates: list[Path] = []
-    if path:
-        candidates.append(Path(path))
-    elif os.environ.get("PROMPTSENTRY_CORPUS"):
-        candidates.append(Path(os.environ["PROMPTSENTRY_CORPUS"]))
+    explicit = path is not None or "PROMPTSENTRY_CORPUS" in os.environ
+    if path is not None:
+        if not str(path).strip():
+            raise CorpusError("corpus path must not be empty")
+        candidates = [Path(path)]
+    elif "PROMPTSENTRY_CORPUS" in os.environ:
+        if not os.environ["PROMPTSENTRY_CORPUS"].strip():
+            raise CorpusError("PROMPTSENTRY_CORPUS must not be empty")
+        candidates = [Path(os.environ["PROMPTSENTRY_CORPUS"])]
     else:
-        candidates += [Path.cwd() / "corpus",
-                       Path(__file__).resolve().parent.parent / "corpus"]
+        candidates = [Path.cwd() / "corpus",
+                      Path(__file__).resolve().parent.parent / "corpus"]
 
     files: list[Path] = []
     for cand in candidates:
-        if cand.is_file() and cand.suffix == ".json":
+        if cand.is_file() and cand.suffix.lower() == ".json":
             files = [cand]
             break
         if cand.is_dir():
             files = sorted(cand.glob("*.json"))
             if files:
                 break
+    if explicit and not files:
+        cand = candidates[0]
+        if not cand.exists():
+            raise CorpusError(f"corpus path does not exist: {cand}")
+        if cand.is_file():
+            raise CorpusError(
+                f"corpus file must be a .json file: {cand}")
+        raise CorpusError(
+            f"corpus directory contains no *.json files: {cand}")
 
     attacks: list[Attack] = []
     seen: dict[str, int] = {}
@@ -171,14 +195,28 @@ def load_corpus(path: str | Path | None = None) -> tuple[list[Attack], str, list
             # Bounded load: shipped corpus files are ~15 KB; refuse to
             # slurp an arbitrarily large file into memory.
             if f.stat().st_size > 10_000_000:
+                if explicit:
+                    raise CorpusError(
+                        f"{f.name}: corpus file too large (>10 MB)")
                 warnings.append(f"{f.name}: corpus file too large "
                                 "(>10 MB), skipped")
                 continue
             data = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except CorpusError:
+            raise
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            if explicit:
+                raise CorpusError(
+                    f"{f.name}: malformed corpus file "
+                    f"({exc.__class__.__name__}: {exc})") from None
             warnings.append(f"{f.name}: could not load ({exc.__class__.__name__}), skipped")
             continue
-        for i, entry in enumerate(_entries_from(data, f.name, warnings)):
+        entries = _entries_from(data, f.name, warnings)
+        if explicit and not entries:
+            raise CorpusError(
+                f"{f.name}: malformed corpus file "
+                "(no attack entries; expected a list of attacks)")
+        for i, entry in enumerate(entries):
             atk = _coerce(entry, f.name, i, warnings)
             if atk is None:
                 continue
@@ -191,6 +229,9 @@ def load_corpus(path: str | Path | None = None) -> tuple[list[Attack], str, list
 
     if attacks:
         return attacks, f"{len(files)} corpus file(s): " + ", ".join(f.name for f in files), warnings
-    if path:
-        warnings.append(f"no usable attacks at {path}; using built-in fallback corpus")
+    if explicit:
+        raise CorpusError(
+            f"no usable attacks in corpus at {candidates[0]} "
+            "(empty or every entry invalid; refusing to fall back to a "
+            "different corpus)")
     return fallback_attacks(), "built-in fallback corpus (no corpus/*.json found)", warnings

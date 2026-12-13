@@ -140,6 +140,52 @@ class TargetError(RuntimeError):
     pass
 
 
+def validate_base_url(base_url: str, label: str = "base URL"):
+    """Parse + validate an endpoint base URL, or raise TargetError.
+
+    HTTPS required except localhost; no embedded credentials; a real
+    host and (if present) a port in 1-65535. Malformed URLs (bad port,
+    broken IPv6, missing host/scheme, whitespace) are clean
+    TargetErrors, never raw ValueErrors from urllib.parse.
+    """
+    text = str(base_url or "")
+    if not text.strip() or any(c.isspace() or ord(c) < 0x20 for c in text):
+        raise TargetError(f"invalid {label}: {text!r} "
+                          "(expected https://host[/path])")
+    try:
+        parsed = urlparse(text)
+        port = parsed.port  # raises ValueError on bad/out-of-range port
+    except ValueError:
+        raise TargetError(f"invalid {label}: {text!r} "
+                          "(bad host or port; expected https://host[:port][/path])") from None
+    if parsed.username or parsed.password:
+        raise TargetError(
+            f"refusing {label} with embedded credentials "
+            "(pass the key via the Authorization header / env var)")
+    if not parsed.hostname:
+        raise TargetError(f"invalid {label}: {text!r} (no host; "
+                          "expected https://host[/path])")
+    if port is not None and not (1 <= port <= 65535):
+        raise TargetError(f"invalid {label}: port {port} out of range 1-65535")
+    is_local = parsed.hostname in ("localhost", "127.0.0.1", "::1")
+    if parsed.scheme != "https" and not (parsed.scheme == "http" and is_local):
+        raise TargetError(
+            f"refusing non-HTTPS {label} "
+            "(http is allowed only for localhost)")
+    return parsed
+
+
+def validate_timeout(timeout: float) -> float:
+    import math
+    try:
+        value = float(timeout)
+    except (TypeError, ValueError):
+        raise TargetError(f"invalid timeout {timeout!r} (seconds, > 0)") from None
+    if not math.isfinite(value) or value <= 0:
+        raise TargetError(f"invalid timeout {timeout!r} (seconds, > 0)")
+    return value
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None  # surfaces as HTTPError, never forwards the key
@@ -159,7 +205,7 @@ class OpenAICompatibleTarget:
         self.model = model or os.environ.get("PROMPTSENTRY_MODEL") or "gpt-4o-mini"
         self._api_key = api_key if api_key is not None else os.environ.get("PROMPTSENTRY_API_KEY", "")
         self.canary = canary
-        self.timeout = timeout
+        self.timeout = validate_timeout(timeout)
         # Free tiers rate-limit per minute; pacing + bounded 429 retry
         # keep a real scan from scoring rate limits as attack successes.
         self.pacing_seconds = max(0.0, pacing_seconds)
@@ -171,20 +217,11 @@ class OpenAICompatibleTarget:
         self.system_prompt_template = system_prompt_template
         self.system_prompt_label = system_prompt_label
         self.served_models: set[str] = set()  # model ids the API returned
-        parsed = urlparse(self.base_url)
-        if parsed.username or parsed.password:
-            raise TargetError(
-                "refusing base URL with embedded credentials "
-                "(pass the key via the Authorization header / env var)")
-        host = parsed.hostname or "unknown-host"
+        parsed = validate_base_url(self.base_url)
+        host = parsed.hostname
         if parsed.port:
             host = f"{host}:{parsed.port}"
         self.name = f"openai-compatible:{self.model}@{host}"
-        is_local = parsed.hostname in ("localhost", "127.0.0.1", "::1")
-        if parsed.scheme != "https" and not is_local:
-            raise TargetError(
-                "refusing non-HTTPS base URL "
-                "(http is allowed only for localhost)")
 
     def set_canary(self, canary: str) -> None:
         if canary:

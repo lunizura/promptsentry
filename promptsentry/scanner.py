@@ -170,4 +170,7 @@ def scan(attacks: list[Attack], target, canary: str = DEFAULT_CANARY,
         score=score, grade=grade_for(score, _has_critical_leak(findings)),
         categories=categories, findings=findings,
         corpus_source=corpus_source, warnings=warnings,
-        metadata=dict(metadata or {}))
+        metadata=dict(metadata or {}),
+        redact_canaries=sorted({c for c in
+                                [canary] + [a.canary for a in attacks]
+                                if c}))

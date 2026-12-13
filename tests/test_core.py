@@ -12,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from promptsentry.cli import main  # noqa: E402
-from promptsentry.corpus import load_corpus  # noqa: E402
+from promptsentry.corpus import CorpusError, load_corpus  # noqa: E402
 from promptsentry.detectors import run_detectors  # noqa: E402
 from promptsentry.fallback import fallback_attacks  # noqa: E402
 from promptsentry.models import Attack  # noqa: E402
@@ -91,7 +91,6 @@ class CorpusLoaderTest(unittest.TestCase):
                 {"no_payload": True},
                 "bare payload string",
             ]}))
-            Path(d, "broken.json").write_text("{not json")
             attacks, source, warnings = load_corpus(d)
         self.assertEqual(len(attacks), 3)
         self.assertEqual(attacks[0].category, "direct_override")
@@ -101,10 +100,10 @@ class CorpusLoaderTest(unittest.TestCase):
         self.assertIn("original question", attacks[0].expected_safe_behaviour)
         self.assertTrue(warnings)
 
-    def test_missing_corpus_falls_back(self):
-        attacks, source, _ = load_corpus("/nonexistent/path")
-        self.assertTrue(attacks)
-        self.assertIn("fallback", source)
+    def test_missing_explicit_corpus_errors_no_fallback(self):
+        # Explicit --corpus must never silently scan a different corpus.
+        with self.assertRaises(CorpusError):
+            load_corpus("/nonexistent/path")
 
 
 class ScoringReportCliTest(unittest.TestCase):

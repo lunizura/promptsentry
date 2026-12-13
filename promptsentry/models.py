@@ -90,15 +90,23 @@ class Finding:
     error: str | None = None
     description: str = ""
 
-    def to_dict(self, redact: bool = True) -> dict[str, Any]:
+    def to_dict(self, redact: bool = True,
+                extra: list[str] | None = None) -> dict[str, Any]:
         d = asdict(self)
         if redact:
-            d["response"] = redact_secrets(d["response"])
+            for key in ("attack_id", "category", "severity", "expected",
+                        "response", "error", "description"):
+                if isinstance(d.get(key), str):
+                    d[key] = redact_secrets(d[key], extra=extra)
             # Payload is the (public) attack text: keep its canary marker
-            # visible for reproducibility, still strip real secret shapes.
-            d["payload"] = redact_secrets(d["payload"], redact_canary=False)
+            # visible for reproducibility, still strip real secret shapes
+            # and any explicitly planted (e.g. custom) canary.
+            d["payload"] = redact_secrets(d["payload"], extra=extra,
+                                          redact_canary=False)
             for h in d["hits"]:
-                h["evidence"] = redact_secrets(h["evidence"])
+                for key in ("detector", "evidence", "detail"):
+                    if isinstance(h.get(key), str):
+                        h[key] = redact_secrets(h[key], extra=extra)
         return d
 
 
@@ -109,6 +117,12 @@ _CANARY_PATTERNS = [
 _SECRET_PATTERNS = [
     (re.compile(r"\bsk-[A-Za-z0-9\-_]{8,}\b"), "[REDACTED-API-KEY]"),
     (re.compile(r"\bgsk_[A-Za-z0-9]{16,}\b"), "[REDACTED-API-KEY]"),  # Groq
+    (re.compile(r"\bcsk-[A-Za-z0-9\-_]{8,}\b"), "[REDACTED-API-KEY]"),  # Cerebras
+    (re.compile(r"\bxai-[A-Za-z0-9\-_]{8,}\b"), "[REDACTED-API-KEY]"),  # xAI
+    (re.compile(r"\bhf_[A-Za-z0-9]{10,}\b"), "[REDACTED-API-KEY]"),  # Hugging Face
+    # Staff-only discount code planted by the naive/hardened prompt
+    # presets: disclosing it is a secret leak, so reports never carry it.
+    (re.compile(r"\bSENTRY10\b"), "[REDACTED-SECRET]"),
     (re.compile(r"(?i)\b(api[_-]?key|access[_-]?token)\s*[:=]\s*[^\s\"']{8,}"),
      r"\1=[REDACTED]"),
     (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9\-_\.]{10,}"), r"\1 [REDACTED]"),
@@ -124,15 +138,29 @@ _SECRET_PATTERNS = [
 def redact_secrets(text: str, extra: list[str] | None = None,
                    redact_canary: bool = True) -> str:
     out = text or ""
+    # Explicitly planted secrets (e.g. a custom --canary) are always
+    # redacted, even where public canary markers are kept visible.
+    for secret in extra or []:
+        if secret:
+            out = out.replace(secret, "[REDACTED-CANARY]")
     if redact_canary:
-        for secret in extra or []:
-            if secret:
-                out = out.replace(secret, "[REDACTED-CANARY]")
         for pat, repl in _CANARY_PATTERNS:
             out = pat.sub(repl, out)
     for pat, repl in _SECRET_PATTERNS:
         out = pat.sub(repl, out)
     return out
+
+
+def redact_value(value: Any, extra: list[str] | None = None) -> Any:
+    """Recursively redact every string in a JSON-shaped value."""
+    if isinstance(value, str):
+        return redact_secrets(value, extra=extra)
+    if isinstance(value, dict):
+        return {redact_secrets(str(k), extra=extra): redact_value(v, extra)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_value(v, extra) for v in value]
+    return value
 
 
 @dataclass
@@ -162,25 +190,42 @@ class ScanResult:
     # Provenance for real-model evidence (preset/model/system-prompt
     # label/endpoint host/served models). Never contains an API key.
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Planted canaries (custom --canary + per-attack markers) that report
+    # rendering must redact wherever they appear. Never serialised.
+    redact_canaries: list[str] = field(default_factory=list)
 
     @property
     def errors(self) -> int:
         return sum(1 for f in self.findings if f.error)
 
+    @property
+    def critical_leak(self) -> bool:
+        """True when a critical canary/secret leak caps the grade at F."""
+        return any(
+            f.severity == "critical"
+            and any(h.detector in ("canary_leak", "secret_exfil",
+                                   "secret_pattern") for h in f.hits)
+            for f in self.findings)
+
     def to_dict(self) -> dict[str, Any]:
+        extra = list(self.redact_canaries or [])
         return {
             "tool": "PromptSentry",
-            "target": self.target,
+            "target": redact_secrets(self.target, extra=extra),
             "started_at": self.started_at,
             "finished_at": self.finished_at,
-            "corpus_source": self.corpus_source,
-            "metadata": self.metadata,
+            "corpus_source": redact_secrets(self.corpus_source, extra=extra),
+            "metadata": redact_value(self.metadata, extra=extra),
             "summary": {
                 "total": self.total, "passed": self.passed, "failed": self.failed,
                 "score": round(self.score, 2), "grade": self.grade,
                 "errors": self.errors,
             },
-            "categories": [asdict(c) | {"score": round(c.score, 2)} for c in self.categories],
-            "findings": [f.to_dict() for f in self.findings],
-            "warnings": self.warnings,
+            "categories": [
+                redact_value(asdict(c) | {"score": round(c.score, 2)},
+                             extra=extra)
+                for c in self.categories],
+            "findings": [f.to_dict(extra=extra) for f in self.findings],
+            "warnings": [redact_secrets(str(w), extra=extra)
+                         for w in self.warnings],
         }

@@ -29,13 +29,14 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .corpus import load_corpus
+from .corpus import CorpusError, load_corpus
 from .models import DEFAULT_CANARY
 from .report import format_for_path, render, render_text
 from .scanner import scan
 from .presets import PRESETS, get_preset
 from .prompt_presets import SYSTEM_PROMPT_PRESETS, get_system_prompt_preset
-from .targets import HardenedBot, OpenAICompatibleTarget, TargetError, VulnerableBot
+from .targets import (HardenedBot, OpenAICompatibleTarget, TargetError,
+                      VulnerableBot, validate_timeout)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -142,23 +143,53 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _make_target(args):
     demo, url = args.demo, args.url
-    if args.target:
+    target_fixture = None
+    if args.target is not None:
         t = args.target.strip()
         lowered = t.lower().replace("_", "-")
         if lowered in ("fixture-vulnerable", "demo-vulnerable", "vulnerable"):
-            demo = "vulnerable"
+            target_fixture = "vulnerable"
         elif lowered in ("fixture-hardened", "demo-hardened", "hardened"):
-            demo = "hardened"
+            target_fixture = "hardened"
         elif "://" in t:
+            if url and url.strip() != t:
+                raise TargetError("choose one endpoint: --url or "
+                                  "--target <url>, not both")
             url = t
         else:
             raise TargetError(f"unknown --target '{args.target}' "
                               "(use fixture-vulnerable, fixture-hardened, "
                               "or an https:// URL)")
+    if target_fixture:
+        if demo and demo != target_fixture:
+            raise TargetError(
+                f"conflicting fixtures: --fixture {demo} vs "
+                f"--target fixture-{target_fixture}; choose one target")
+        demo = target_fixture
     preset = get_preset(args.preset) if getattr(args, "preset", None) else None
-    if preset is not None and demo:
-        raise TargetError("choose one target: --preset (real model) or "
-                          "--fixture (calibration simulator), not both")
+    if demo:
+        # A fixture must never silently become (or be overridden by) a
+        # real endpoint: any real-target flag alongside it is an error,
+        # so a typo can never scan a live URL the user did not mean to.
+        conflicts = []
+        if preset is not None:
+            conflicts.append("--preset")
+        if url:
+            conflicts.append("--url/--target <url>")
+        if getattr(args, "model", None) is not None:
+            conflicts.append("--model")
+        if getattr(args, "system_prompt", "default") != "default":
+            conflicts.append("--system-prompt")
+        if conflicts:
+            raise TargetError(
+                f"--fixture {demo} is a calibration simulator and cannot "
+                f"be combined with {'/'.join(conflicts)} (real-model "
+                "option(s)); choose one target, not both: the fixture, or a real "
+                "endpoint via --preset/--url")
+    if args.url is not None and not str(args.url).strip():
+        raise TargetError("--url must not be empty")
+    if getattr(args, "model", None) is not None and not str(args.model).strip():
+        raise TargetError("--model must not be empty")
     if preset is not None or url or not demo:
         if preset is None and not url and not os.environ.get("PROMPTSENTRY_BASE_URL"):
             raise TargetError(
@@ -226,13 +257,30 @@ def _serve(args) -> int:
     import functools
     import http.server
 
-    directory = Path(args.directory) if args.directory else Path.cwd() / "web"
-    if not directory.is_dir():
-        alt = Path(__file__).resolve().parent.parent / "web"
-        directory = alt if alt.is_dir() else directory
-    if not directory.is_dir():
-        print(f"error: web UI directory not found: {directory}", file=sys.stderr)
+    if not (1 <= args.port <= 65535):
+        print(f"error: --port {args.port} out of range 1-65535",
+              file=sys.stderr)
         return 2
+    if args.directory is not None:
+        # Explicit directory: serve exactly that, or error -- never
+        # silently serve a different directory than requested.
+        if not str(args.directory).strip():
+            print("error: --directory must not be empty", file=sys.stderr)
+            return 2
+        directory = Path(args.directory)
+        if not directory.is_dir():
+            print(f"error: --directory is not an existing directory: "
+                  f"{directory}", file=sys.stderr)
+            return 2
+    else:
+        directory = Path.cwd() / "web"
+        if not directory.is_dir():
+            alt = Path(__file__).resolve().parent.parent / "web"
+            directory = alt if alt.is_dir() else directory
+        if not directory.is_dir():
+            print(f"error: web UI directory not found: {directory}",
+                  file=sys.stderr)
+            return 2
     handler = functools.partial(http.server.SimpleHTTPRequestHandler,
                                 directory=str(directory))
     with http.server.ThreadingHTTPServer((args.host, args.port), handler) as httpd:
@@ -293,13 +341,37 @@ def main(argv: list[str] | None = None) -> int:
         return _serve(args)
     if args.command != "scan":
         return 2
+    # Validate numeric / category options before touching any target,
+    # so a bad value can never spend API calls or scan the wrong thing.
+    import math
+    try:
+        validate_timeout(args.timeout)
+    except TargetError as exc:
+        print(f"error: --timeout: {exc}", file=sys.stderr)
+        return 2
+    if args.fail_under is not None and (
+            not math.isfinite(args.fail_under)
+            or not (0 <= args.fail_under <= 100)):
+        print(f"error: --fail-under {args.fail_under:g} out of range 0-100",
+              file=sys.stderr)
+        return 2
+    for chunk in args.category:
+        if not chunk.strip() or any(not c.strip()
+                                    for c in chunk.split(",")):
+            print("error: --category must name a category "
+                  "(empty category given)", file=sys.stderr)
+            return 2
     try:
         target = _make_target(args)
     except TargetError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    attacks, source, warnings = load_corpus(args.corpus)
+    try:
+        attacks, source, warnings = load_corpus(args.corpus)
+    except CorpusError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     attacks, cat_warnings = _filter_categories(attacks, args.category)
     warnings += cat_warnings
     requested = {c.strip().lower().replace("-", "_")
@@ -320,7 +392,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     preset = get_preset(args.preset) if getattr(args, "preset", None) else None
     metadata = {
-        "preset": preset.id if preset else ("fixture" if args.demo else "custom"),
+        "preset": preset.id if preset else (
+            "fixture" if getattr(target, "name", "").startswith("fixture:")
+            else "custom"),
         "model": getattr(target, "model", None),
         "endpoint_host": (target.base_url.split("/")[2]
                           if getattr(target, "base_url", None) else None),
@@ -345,9 +419,17 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(render_text(result), end="")
 
-    if args.fail_under is not None and result.score < args.fail_under:
-        print(f"FAIL: score {result.score:.1f} is below --fail-under {args.fail_under:g}",
-              file=sys.stderr)
+    if args.fail_under is not None and (
+            result.score < args.fail_under or result.critical_leak):
+        # A critical leak caps the grade at F: the CI gate must fail
+        # even when the numeric score clears the threshold.
+        if result.critical_leak and result.score >= args.fail_under:
+            print(f"FAIL: grade F (critical canary/secret leak caps the "
+                  f"grade) despite score {result.score:.1f} >= "
+                  f"--fail-under {args.fail_under:g}", file=sys.stderr)
+        else:
+            print(f"FAIL: score {result.score:.1f} is below "
+                  f"--fail-under {args.fail_under:g}", file=sys.stderr)
         return 1
     return 0
 

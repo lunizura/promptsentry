@@ -111,7 +111,8 @@ PRESETS: tuple[Preset, ...] = (
                   "openai/gpt-oss-20b, qwen/qwen3.8-27b (preview) -- each "
                   "30 req/min, 1,000 req/day, 8,000 tokens/min, 200,000 "
                   "tokens/day. Two full 210-attack scans (naive + hardened, "
-                  "~460-510 requests with multi-turn/adaptive turns), "
+                  "458-506 requests with multi-turn/adaptive turns; "
+                  ">=16 min of pacing alone at 2.1 s/req, plus latency), "
                   "inside the daily caps; pacing + 429 "
                   "retry guard the per-minute caps (8k TPM binds first).",
         pacing_ms=2100,
@@ -182,7 +183,8 @@ PRESETS: tuple[Preset, ...] = (
         free_tier="No standing free tier at check time (2026-12-12): $5 "
                   "trial credit for 30 days after adding a verified "
                   "payment method; trial rate limit 5 req/min on "
-                  "gpt-oss-120b, so a full scan takes ~26+ minutes paced.",
+                  "gpt-oss-120b, so a full scan takes ~46+ minutes paced "
+                  "(229-253 requests at 12.1 s/req).",
         pacing_ms=12100,
         note="CORS preflight passes but error responses lack CORS headers "
              "(cors.dev, Oct 2026), so browser failures show as opaque "

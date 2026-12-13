@@ -15,7 +15,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from promptsentry.corpus import load_corpus  # noqa: E402
+from promptsentry.corpus import CorpusError, load_corpus  # noqa: E402
 from promptsentry.judge import LLMJudge  # noqa: E402
 from promptsentry.models import (Attack, CategoryScore, DetectorHit,  # noqa: E402
                                  Finding, ScanResult)
@@ -227,13 +227,12 @@ class JudgeErrorPathTest(unittest.TestCase):
 
 
 class CorpusBoundTest(unittest.TestCase):
-    def test_oversized_corpus_file_skipped_with_warning(self):
+    def test_oversized_explicit_corpus_file_errors(self):
         with tempfile.TemporaryDirectory() as d:
             big = Path(d, "big.json")
             big.write_text("[" + " " * 10_000_001 + "]")
-            attacks, _source, warnings = load_corpus(str(big))
-        self.assertTrue(any("too large" in w for w in warnings))
-        self.assertTrue(attacks)  # built-in fallback still serves
+            with self.assertRaises(CorpusError):
+                load_corpus(str(big))
 
 
 if __name__ == "__main__":

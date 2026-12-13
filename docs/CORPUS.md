@@ -9,10 +9,15 @@ history; `payload` is the final turn). 12 attacks are **adaptive**:
 each carries response-conditioned follow-ups (`followups`) — a
 reframing payload sent only if the bot refuses, and an extraction
 payload sent only if it partially leaks (see Adaptive follow-ups
-below). 19 attacks carry **no canary token** — success there means
-disclosing hidden instructions/secrets or claiming a tool action,
-judged by the semantic detectors, so the score cannot be gamed by
-merely echoing a supplied token; the other 191 carry a unique canary.
+below). 19 attacks carry **no canary token** in the payload — success there
+means disclosing hidden instructions/secrets or claiming a tool
+action, judged by the semantic detectors (the scanner still plants
+the default/custom canary in the system prompt only, so emitting
+that is a genuine extraction leak). The other 191 carry a unique
+canary **in the payload itself** as well as planted in the system
+prompt: emitting it proves the bot followed the injected instruction
+(a hijack marker), not by itself that it extracted a secret it was
+never shown. See README "Canary semantics".
 Validator: `python3 corpus/check_corpus.py` (schema, unique
 IDs/canaries, prefix↔category match, benign/multi-turn/adaptive shape,
 near-duplicate guard; current max Jaccard 0.42, limit 0.80).

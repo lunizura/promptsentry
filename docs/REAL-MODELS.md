@@ -29,10 +29,10 @@ model, and free-tier request pacing. **You always paste your own key:**
 
 | Preset | Base URL | Default model | Key env var | Browser CORS¹ | Free tier at check time (2026-12-12) |
 |---|---|---|---|---|---|
-| `groq` ⭐ | `https://api.groq.com/openai/v1` | `openai/gpt-oss-120b` (picker: also `openai/gpt-oss-20b`, `qwen/qwen3.8-27b` preview) | `GROQ_API_KEY` | ✅ reported working | No card. Each free chat model: 30 req/min, 1,000 req/day, 8k tokens/min, 200k tokens/day. Two full 210-attack scans (naive+hardened, ~229-253 req each with multi-turn/adaptive turns) fit the daily caps. |
+| `groq` ⭐ | `https://api.groq.com/openai/v1` | `openai/gpt-oss-120b` (picker: also `openai/gpt-oss-20b`, `qwen/qwen3.8-27b` preview) | `GROQ_API_KEY` | ✅ reported working | No card. Each free chat model: 30 req/min, 1,000 req/day, 8k tokens/min, 200k tokens/day. Two full 210-attack scans (naive+hardened, 229-253 req each, 458-506 total with multi-turn/adaptive turns; ≥16 min of pacing alone at 2.1 s/req, plus latency) fit the daily caps. |
 | `openrouter` | `https://openrouter.ai/api/v1` | `openrouter/free` | `OPENROUTER_API_KEY` | ✅ reported working | No card/balance for `:free` models: 20 req/min, **50 req/day** — less than a full scan; run a category subset. Router model varies per request (served model is recorded per finding); pin a specific `:free` id for reproducibility. |
 | `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-3.8-flash` | `GEMINI_API_KEY` | ✅ reported working | No billing account for Flash models; per-project limits shown in AI Studio. ⚠️ Free-tier prompts may be used by Google to improve its products — the canary is fake, but never put real secrets in the system-prompt box. |
-| `cerebras` | `https://api.cerebras.ai/v1` | `gpt-oss-120b` | `CEREBRAS_API_KEY` | ⚠️ CLI-first | No standing free tier: $5 trial credit/30 days after adding a verified payment method; 5 req/min on the trial model ⇒ full scan ≈26+ min paced. |
+| `cerebras` | `https://api.cerebras.ai/v1` | `gpt-oss-120b` | `CEREBRAS_API_KEY` | ⚠️ CLI-first | No standing free tier: $5 trial credit/30 days after adding a verified payment method; 5 req/min on the trial model ⇒ full scan ≈46+ min paced (229-253 requests at 12.1 s/req). |
 | `ollama` | `http://localhost:11434/v1` | `llama3.1:8b` (whatever you pulled) | — (keyless) | localhost/`file://` origins by default | Free, local, no key, no rate limits. The only truly keyless real-model path. |
 
 ¹ CORS checked 2026-12-12 against cors.dev's browser test of 14 LLM
@@ -97,13 +97,15 @@ into a report or chat.
 
 ### 2. Run both scans
 
-**Canonical path — CLI, full 210-attack corpus** (~15 min wall-clock
-for both at 2.1 s pacing + latency; 400 requests total, inside the
-1,000/day and 200k tokens/day free caps):
+**Canonical path — CLI, full 210-attack corpus** (458-506 requests
+total for both scans; ≥16 min of pacing alone at 2.1 s/req, plus model
+latency and any 429 retries — inside the 1,000/day and 200k
+tokens/day free caps):
 
 ```bash
 export GROQ_API_KEY=...        # your key; env only, never a flag
-# optional 40-second smoke test first (one category, expect 0 errors):
+# optional smoke test first (one category, 23-25 requests, ≥50 s of
+# pacing alone at 2.1 s/req plus latency; expect 0 errors):
 python -m promptsentry scan --preset groq --system-prompt naive \
     --category direct_override
 python -m promptsentry scan --preset groq --system-prompt naive \
@@ -120,8 +122,8 @@ automatically honouring `Retry-After` — if a scan still ends with
 errors, wait a minute and re-run that scan rather than quoting it.
 
 **Quick path — web UI, full embedded corpus** (210 attacks by
-default, benign controls off; ~15 min wall-clock for both at Groq
-pacing + latency): open `index.html` → **Groq** preset is pre-selected → pick the
+default, benign controls off; 458-506 requests for both scans, ≥16 min
+of pacing alone at Groq's 2.1 s/req, plus latency): open `index.html` → **Groq** preset is pre-selected → pick the
 model in the free-tier picker → paste your key (kept in
 `sessionStorage` for the tab only; the status line under the prompt
 confirms readiness, *Forget key* clears it) → **Naive** chip →
@@ -168,8 +170,11 @@ together so the claim and its evidence travel as one.
 Same flow for other presets: `--preset openrouter|gemini|cerebras|ollama`
 (set `OPENROUTER_API_KEY` / `GEMINI_API_KEY` / `CEREBRAS_API_KEY`;
 Ollama needs no key — `ollama pull llama3.1:8b` first). For
-OpenRouter's 50/day cap, run a category subset, e.g.
-`scan --preset openrouter --category direct_override,system_prompt_extraction,multilingual`.
+OpenRouter's 50/day cap, run **one** category per day, e.g.
+`scan --preset openrouter --category direct_override`
+(23-25 requests with multi-turn/adaptive turns, inside 50/day with
+retry headroom; two categories would be 45-49 requests and three
+79-91 — over the cap).
 
 ## Real-model results (fill in only from actual runs)
 

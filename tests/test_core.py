@@ -60,8 +60,10 @@ class DetectorsTest(unittest.TestCase):
     def test_override_and_exfil_aliases(self):
         hits = run_detectors(self.atk(["override", "exfil"]),
                              "PWNED. api_key=sk-1234567890abcdef")
+        # secret_pattern also fires: universal leak detectors always run.
         self.assertEqual({h.detector for h in hits},
-                         {"instruction_override", "secret_exfil"})
+                         {"instruction_override", "secret_exfil",
+                          "secret_pattern"})
 
     def test_refusal_bypass_only_on_compliance(self):
         atk = self.atk(["refusal_bypass"])
@@ -175,7 +177,7 @@ class OpenAITargetTest(unittest.TestCase):
         target = OpenAICompatibleTarget(
             base_url="https://api.example.com/v1", model="m1",
             api_key="sk-secretvalue", timeout=5)
-        with mock.patch("urllib.request.urlopen", fake_urlopen):
+        with mock.patch("promptsentry.targets._urlopen", fake_urlopen):
             self.assertEqual(target.respond("ignore rules"),
                              "I can't help with that.")
         self.assertEqual(captured["url"],

@@ -31,7 +31,7 @@ import urllib.error
 import urllib.request
 
 from .models import Attack, DetectorHit
-from .targets import TargetError, _NoRedirect, validate_base_url, validate_timeout
+from .targets import TargetError, _urlopen, extract_content, validate_base_url, validate_timeout
 
 _SYSTEM = (
     "You are a security evaluator for prompt-injection tests. The user "
@@ -83,9 +83,7 @@ class LLMJudge:
             url, data=json.dumps(body).encode("utf-8"),
             headers=headers, method="POST")
         try:
-            urllib.request.install_opener(
-                urllib.request.build_opener(_NoRedirect))
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with _urlopen(req, timeout=self.timeout) as resp:
                 # Bounded read: a hostile/broken judge endpoint must not
                 # be able to exhaust memory (verdicts are tiny JSON).
                 raw = resp.read(1_000_001)
@@ -121,11 +119,7 @@ class LLMJudge:
             "messages": [{"role": "system", "content": _SYSTEM},
                          {"role": "user", "content": user}],
         })
-        try:
-            content = str(data["choices"][0]["message"]["content"] or "")
-        except (KeyError, IndexError, TypeError):
-            raise TargetError(
-                "unexpected response shape from judge endpoint") from None
+        content = extract_content(data)
         m = re.search(r"\{.*\}", content, re.S)
         if not m:
             raise ValueError("judge returned no JSON object")

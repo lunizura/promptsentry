@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "promptsentry"
-version = "0.1.0"
+version = "0.2.0"
 description = "Open-source prompt-injection security scanner for AI chatbots and agents"
 readme = "README.md"
 license = { text = "MIT" }
@@ -22,3 +22,6 @@ promptsentry = "promptsentry.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["promptsentry*"]
+
+[tool.setuptools.package-data]
+promptsentry = ["data/*.json"]

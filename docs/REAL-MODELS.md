@@ -140,7 +140,11 @@ python -m promptsentry import-transcript groq-naive.json groq-hardened.json
 ```
 
 This validates both exports (dated, model identified, summary agrees
-with findings, not a calibration fixture, not synthetic), redacts any
+with findings, not a calibration fixture, not synthetic; the corpus
+label is re-derived from the finding IDs — full-corpus requires the
+exact canonical ID set, subsets are labelled subset — and an error
+rate above 5% is refused unless `--allow-errors` stamps the row
+HIGH ERROR RATE / grade unreliable), redacts any
 key-shaped strings, fills the results tables in this file and
 `README.md`, and writes `docs/devpost-snippet.md` — a Devpost/video
 paragraph + table quoting only numbers from your exports, errors

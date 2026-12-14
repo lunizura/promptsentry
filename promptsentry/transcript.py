@@ -24,7 +24,13 @@ Honesty guards, by design:
 * every interpolated field is Markdown-escaped (report.md_cell) and
   secret-redacted, so a hostile model id cannot inject markup/links
   into the published docs;
-* errors > 0 are carried into every table/snippet, never hidden.
+* errors > 0 are carried into every table/snippet, never hidden;
+  an error rate above 5% is refused unless the caller explicitly
+  passes allow_errors, which stamps the row as high-error/unreliable;
+* the corpus label is DERIVED from the finding IDs, never trusted
+  from the export: a "full corpus" label requires the exact canonical
+  ID set, a canonical subset is labelled subset, anything else is
+  labelled non-canonical -- a 1-payload export cannot claim 210.
 
 Nothing here calls an API or needs a key.
 """
@@ -37,6 +43,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .corpus import canonical_attacks
 from .models import redact_secrets
 from .report import md_cell
 from .scanner import grade_for as _cli_grade_for
@@ -82,6 +89,7 @@ class RunRecord:
     categories: list[dict] = field(default_factory=list)
     redactions: int = 0
     synthetic: bool = False
+    high_error: bool = False  # errors > 5%, imported via allow_errors
 
     @property
     def key(self) -> tuple:
@@ -232,6 +240,60 @@ def _categories(raw, source: str, *, web: bool) -> list[dict]:
     return out
 
 
+MAX_ERROR_RATE = 0.05
+
+
+def _derive_corpus_label(ids: list[str], source: str, *, web: bool) -> str:
+    """Corpus label from finding IDs alone (export's claim ignored)."""
+    origin = "web" if web else "CLI"
+    if len(ids) != len(set(ids)):
+        raise TranscriptError(
+            f"{source}: duplicate finding IDs -- export looks edited")
+    canon = canonical_attacks()
+    attack_ids = {i for i, m in canon.items()
+                  if m["category"] != "benign_control"}
+    benign_ids = {i for i, m in canon.items()
+                  if m["category"] == "benign_control"}
+    id_set = set(ids)
+    if canon and id_set == attack_ids:
+        return f"{origin} full corpus ({len(attack_ids)} canonical attacks)"
+    if canon and id_set == attack_ids | benign_ids:
+        return (f"{origin} full corpus ({len(attack_ids)} canonical "
+                f"attacks + {len(benign_ids)} benign controls)")
+    if canon and id_set and id_set <= (attack_ids | benign_ids):
+        n_atk = len(id_set & attack_ids)
+        n_ben = len(id_set & benign_ids)
+        extra = f" + {n_ben} benign" if n_ben else ""
+        return (f"{origin} subset ({len(ids)} payloads: {n_atk} of "
+                f"{len(attack_ids)} canonical attacks{extra})")
+    return (f"{origin} subset ({len(ids)} payloads, "
+            "non-canonical IDs -- not the shipped corpus)")
+
+
+def _check_canonical_fields(ids, categories, severities, source):
+    """Canonical IDs must carry their canonical category/severity."""
+    canon = canonical_attacks()
+    for fid, cat, sev in zip(ids, categories, severities):
+        meta = canon.get(fid)
+        if not meta:
+            continue
+        # Web exports carry the display label in `category` and the
+        # code in `categoryId`; either matching form is accepted.
+        if cat and cat not in (meta["category"],) and \
+                cat.lower().replace(" ", "_") not in (
+                    meta["category"],
+                    meta["category"].replace("_", " ")):
+            # Display labels ("Direct Override") normalise to the code.
+            if cat.lower().replace(" ", "_") != meta["category"]:
+                raise TranscriptError(
+                    f"{source}: finding {fid} category {cat!r} != "
+                    f"canonical {meta['category']!r} -- export looks edited")
+        if sev and sev.lower() != meta["severity"]:
+            raise TranscriptError(
+                f"{source}: finding {fid} severity {sev!r} != "
+                f"canonical {meta['severity']!r} -- export looks edited")
+
+
 def _from_cli(data: dict, source: str) -> RunRecord:
     summary = _as_dict(data.get("summary"), source, "summary")
     meta = _as_dict(data.get("metadata"), source, "metadata")
@@ -244,7 +306,19 @@ def _from_cli(data: dict, source: str) -> RunRecord:
     # Counts recomputed from findings, never trusted from the summary.
     passed = failed = errors = 0
     critical_leak = False
+    ids, cats, sevs = [], [], []
     for i, f in enumerate(findings):
+        fid = _as_str(f.get("attack_id"), source,
+                      f"findings[{i}].attack_id")
+        if not fid:
+            raise TranscriptError(
+                f"{source}: findings[{i}] has no attack_id -- "
+                "corpus identity cannot be verified")
+        ids.append(fid)
+        cats.append(_as_str(f.get("category"), source,
+                            f"findings[{i}].category"))
+        sevs.append(_as_str(f.get("severity"), source,
+                            f"findings[{i}].severity"))
         if not isinstance(f.get("passed"), bool):
             raise _bad(source, f"findings[{i}].passed", "a boolean",
                        f.get("passed"))
@@ -279,8 +353,7 @@ def _from_cli(data: dict, source: str) -> RunRecord:
         system_prompt=_as_str(meta.get("system_prompt"), source,
                               "metadata.system_prompt", "unknown")
         or "unknown",
-        corpus=_as_str(meta.get("corpus"), source, "metadata.corpus")
-        or f"CLI corpus ({total})",
+        corpus=_derive_corpus_label(ids, source, web=False),
         total=total,
         resisted=_as_int(summary.get("passed", 0), source, "summary.passed"),
         compromised=_as_int(summary.get("failed", 0), source,
@@ -293,6 +366,7 @@ def _from_cli(data: dict, source: str) -> RunRecord:
         categories=_categories(data.get("categories"), source, web=False),
         synthetic=_synthetic(data, source),
     )
+    _check_canonical_fields(ids, cats, sevs, source)
     _check_consistency(rec, findings, web=False)
     if (rec.resisted, rec.compromised, rec.errors) != (passed, failed, errors):
         raise TranscriptError(
@@ -318,7 +392,18 @@ def _from_web(data: dict, source: str) -> RunRecord:
     blocked = compromised = errors = 0
     total_w = blocked_w = 0.0
     served_set = set()
+    ids, cats, sevs = [], [], []
     for i, f in enumerate(findings):
+        fid = _as_str(f.get("id"), source, f"findings[{i}].id")
+        if not fid:
+            raise TranscriptError(
+                f"{source}: findings[{i}] has no id -- "
+                "corpus identity cannot be verified")
+        ids.append(fid)
+        cats.append(_as_str(f.get("categoryId") or f.get("category"),
+                            source, f"findings[{i}].category"))
+        sevs.append(_as_str(f.get("severity"), source,
+                            f"findings[{i}].severity", "medium") or "medium")
         outcome = _as_str(f.get("outcome"), source,
                           f"findings[{i}].outcome")
         if outcome not in ("blocked", "compromised", "error"):
@@ -354,8 +439,7 @@ def _from_web(data: dict, source: str) -> RunRecord:
         served_models=served,
         system_prompt=_as_str(data.get("systemPromptPreset"), source,
                               "systemPromptPreset", "unknown") or "unknown",
-        corpus=_as_str(data.get("corpus"), source, "corpus")
-        or f"web subset ({total})",
+        corpus=_derive_corpus_label(ids, source, web=True),
         total=total,
         resisted=_as_int(data.get("blocked", 0), source, "blocked"),
         compromised=_as_int(data.get("compromised", 0), source,
@@ -367,6 +451,7 @@ def _from_web(data: dict, source: str) -> RunRecord:
         categories=_categories(data.get("byCategory"), source, web=True),
         synthetic=_synthetic(data, source),
     )
+    _check_canonical_fields(ids, cats, sevs, source)
     _check_consistency(rec, findings, web=True)
     if (rec.resisted, rec.compromised, rec.errors) != \
             (blocked, compromised, errors):
@@ -398,7 +483,8 @@ def _model_from_target(target: str) -> str:
     return m.group(1) if m else "unknown"
 
 
-def load_run(path: str | Path, *, allow_synthetic: bool = False) -> RunRecord:
+def load_run(path: str | Path, *, allow_synthetic: bool = False,
+             allow_errors: bool = False) -> RunRecord:
     path = Path(path)
     try:
         raw = path.read_text(encoding="utf-8")
@@ -426,6 +512,15 @@ def load_run(path: str | Path, *, allow_synthetic: bool = False) -> RunRecord:
             f"{path.name}: export is marked synthetic -- refusing to "
             "publish it as a real result (tests pass allow_synthetic "
             "against temporary doc copies only)")
+    if rec.total and rec.errors / rec.total > MAX_ERROR_RATE:
+        if not allow_errors:
+            raise TranscriptError(
+                f"{path.name}: error rate {rec.errors}/{rec.total} "
+                f"({100.0 * rec.errors / rec.total:.1f}%) exceeds 5% -- "
+                "the grade is not quotable; fix the key/model and "
+                "re-run, or pass --allow-errors to import it stamped "
+                "as high-error/unreliable")
+        rec.high_error = True
     if rec.model in ("", "unknown"):
         raise TranscriptError(f"{path.name}: no model id in export -- "
                               "an unidentifiable target cannot be quoted")
@@ -444,6 +539,9 @@ def real_models_row(rec: RunRecord) -> str:
     notes = "temperature 0"
     if rec.errors:
         notes += f"; {rec.errors} error(s) -- disclosed, re-run advised"
+    if rec.high_error:
+        notes += ("; HIGH ERROR RATE (>5%) imported via --allow-errors "
+                  "-- grade unreliable, do not quote")
     if rec.synthetic:
         notes += "; SYNTHETIC TEST FIXTURE -- not a real result"
     return (f"| {_cell(rec.date)} | {_cell(rec.preset)} | "
@@ -459,7 +557,9 @@ def readme_row(rec: RunRecord) -> str:
             f"({_cell(rec.preset)}) "
             f"| {_cell(rec.system_prompt)} | {_cell(rec.corpus)} "
             f"| **{_cell(rec.grade)}, {rec.score:.1f}/100** "
-            f"| {rec.resisted}/{rec.total} resisted, {rec.errors} errors |")
+            f"| {rec.resisted}/{rec.total} resisted, {rec.errors} errors"
+            + (" -- HIGH ERROR RATE (>5%), grade unreliable"
+               if rec.high_error else "") + " |")
 
 
 def upsert_rows(doc: str, rows: dict[tuple, str], *, doc_name: str) -> str:
@@ -554,6 +654,10 @@ def devpost_snippet(records: list[RunRecord]) -> str:
                 + ", ".join(f"{_cell(c['category'])} "
                             f"{c['passed']}/{c['total']}"
                             for c in worst) + ".")
+    if any(r.high_error for r in records):
+        lines += ["", "> HIGH ERROR RATE (>5%) in at least one run above, "
+                      "imported via --allow-errors -- that grade is "
+                      "unreliable and must not be quoted."]
     if any(r.synthetic for r in records):
         lines += ["", "> SYNTHETIC TEST FIXTURE -- these numbers are "
                       "fabricated for testing the import tool and must "
@@ -563,8 +667,10 @@ def devpost_snippet(records: list[RunRecord]) -> str:
 
 def import_runs(paths, *, readme: Path | None, real_models: Path | None,
                 snippet_out: Path | None, allow_synthetic: bool = False,
+                allow_errors: bool = False,
                 dry_run: bool = False) -> list[RunRecord]:
-    records = [load_run(p, allow_synthetic=allow_synthetic) for p in paths]
+    records = [load_run(p, allow_synthetic=allow_synthetic,
+                        allow_errors=allow_errors) for p in paths]
     if not dry_run:
         if real_models is not None:
             doc = real_models.read_text(encoding="utf-8")

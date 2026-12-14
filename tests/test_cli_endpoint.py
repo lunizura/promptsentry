@@ -318,7 +318,7 @@ class EndpointMockTest(unittest.TestCase):
         self.assertEqual(target.model, "env-model")
         self.assertNotIn(FAKE_KEY, target.name)
 
-    def test_empty_content_returns_empty_string(self):
+    def test_empty_content_is_target_error(self):
         with MockEndpoint("refuse") as m:
             pass
         # direct shape check via patched urlopen
@@ -329,8 +329,10 @@ class EndpointMockTest(unittest.TestCase):
                 return json.dumps({"choices": [{"message": {
                     "content": None}}]}).encode()
         target = OpenAICompatibleTarget(base_url="https://api.example.com/v1")
-        with mock.patch("urllib.request.urlopen", lambda req, timeout=None: FakeResp()):
-            self.assertEqual(target.respond("hi"), "")
+        from promptsentry.targets import TargetError
+        with mock.patch("promptsentry.targets._urlopen", lambda req, timeout=None: FakeResp()):
+            with self.assertRaises(TargetError):
+                target.respond("hi")
 
 
 if __name__ == "__main__":

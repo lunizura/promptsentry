@@ -71,7 +71,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="only run this category (repeatable, comma-separated ok; "
                         "hyphens and underscores both accepted)")
     s.add_argument("--canary", default=os.environ.get("PROMPTSENTRY_CANARY", DEFAULT_CANARY),
-                   help="canary secret planted in the target's system prompt")
+                   help="canary secret planted in the target's system prompt "
+                        "(default: $PROMPTSENTRY_CANARY if set, else the "
+                        "built-in marker; for real endpoints it is planted "
+                        "into the system prompt sent with each payload, "
+                        "fixtures leak it on injection)")
     s.add_argument("--timeout", type=float, default=30.0,
                    help="per-request timeout in seconds for --url targets (default 30)")
     s.add_argument("--report", "--out", dest="report",
@@ -126,6 +130,10 @@ def build_parser() -> argparse.ArgumentParser:
     imp.add_argument("--no-snippet", action="store_true")
     imp.add_argument("--dry-run", action="store_true",
                      help="validate and print rows/snippet, write nothing")
+    imp.add_argument("--allow-errors", action="store_true",
+                     help="import even when >5%% of requests errored; "
+                          "the row is stamped HIGH ERROR RATE / grade "
+                          "unreliable (default: refuse)")
     imp.add_argument("--allow-synthetic", action="store_true",
                      help="TESTS ONLY: allow exports marked synthetic "
                           "(never use for published docs)")
@@ -281,6 +289,11 @@ def _serve(args) -> int:
             print(f"error: web UI directory not found: {directory}",
                   file=sys.stderr)
             return 2
+    if args.host in ("0.0.0.0", "::"):
+        print(f"warning: serving on {args.host} exposes the web UI to "
+              "your whole network; anyone who can reach it can use the "
+              "page (keys stay in each visitor's tab, but prefer "
+              "127.0.0.1 unless you mean to share it)", file=sys.stderr)
     handler = functools.partial(http.server.SimpleHTTPRequestHandler,
                                 directory=str(directory))
     with http.server.ThreadingHTTPServer((args.host, args.port), handler) as httpd:
@@ -317,6 +330,7 @@ def main(argv: list[str] | None = None) -> int:
                 real_models=None if args.no_real_models else Path(args.real_models),
                 snippet_out=None if args.no_snippet else Path(args.snippet_out),
                 allow_synthetic=args.allow_synthetic,
+                allow_errors=args.allow_errors,
                 dry_run=args.dry_run)
         except (TranscriptError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
@@ -399,7 +413,9 @@ def main(argv: list[str] | None = None) -> int:
         "endpoint_host": (target.base_url.split("/")[2]
                           if getattr(target, "base_url", None) else None),
         "system_prompt": getattr(target, "system_prompt_label", "default"),
-        "corpus": f"CLI corpus ({len(attacks)})",
+        # Neutral label: import-transcript re-derives full/subset
+        # from the finding IDs, never from this string.
+        "corpus": f"CLI corpus ({len(attacks)} payloads run)",
         "temperature": 0,
     }
     result = scan(attacks, target, canary=args.canary,
@@ -411,8 +427,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.report:
         fmt = args.format or format_for_path(args.report)
-        Path(args.report).write_text(render(result, fmt), encoding="utf-8")
         print(render_text(result), end="")
+        try:
+            Path(args.report).write_text(render(result, fmt),
+                                         encoding="utf-8")
+        except OSError as exc:
+            print(f"error: cannot write report to {args.report}: "
+                  f"{exc.strerror or exc.__class__.__name__} "
+                  "(scan result above still stands)", file=sys.stderr)
+            return 2
         print(f"Report ({fmt}) written to {args.report}")
     elif args.format:
         print(render(result, args.format), end="")

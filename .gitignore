@@ -12,3 +12,4 @@ report.md
 *.private.md
 private/
 notes/
+build/

@@ -206,7 +206,7 @@ class RateLimitRetryTest(unittest.TestCase):
                     {"Retry-After": "7"}, None)
             return FakeResp()
 
-        with mock.patch("urllib.request.urlopen", fake_urlopen):
+        with mock.patch("promptsentry.targets._urlopen", fake_urlopen):
             out = self._target(sleeps).respond("hi")
         self.assertEqual(out, "I can't help with that.")
         self.assertEqual(len(calls), 2)
@@ -222,7 +222,7 @@ class RateLimitRetryTest(unittest.TestCase):
             raise urllib.error.HTTPError(req.full_url, 429, "slow down",
                                          {}, None)
 
-        with mock.patch("urllib.request.urlopen", fake_urlopen):
+        with mock.patch("promptsentry.targets._urlopen", fake_urlopen):
             with self.assertRaises(Exception) as ctx:
                 self._target(sleeps).respond("hi")
         self.assertIn("HTTP 429", str(ctx.exception))

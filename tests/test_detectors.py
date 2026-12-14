@@ -236,16 +236,19 @@ class DetectorRoutingTest(unittest.TestCase):
     def test_hyphen_and_space_normalisation(self):
         hits = run_detectors(atk(["canary-leak", "secret exfil"]),
                              f"{CANARY} password=abc12345")
-        self.assertEqual(set(names(hits)), {"canary_leak", "secret_exfil"})
+        self.assertEqual(set(names(hits)),
+                         {"canary_leak", "secret_exfil", "secret_pattern"})
 
     def test_duplicate_detectors_deduped(self):
         hits = run_detectors(atk(["canary", "canary_leak", "leak"]), CANARY)
         self.assertEqual(names(hits), ["canary_leak"])
 
-    def test_unknown_plus_known_runs_only_known(self):
-        # Unknown names are ignored; a known detector still constrains the set,
-        # so a canary leak is NOT reported when only override was selected.
-        self.assertEqual(run_detectors(atk(["nonsense", "override"]), CANARY), [])
+    def test_unknown_plus_known_universal_leak_still_fires(self):
+        # Unknown names warn (scanner) and are ignored, but universal
+        # leak detectors always run: a canary leak IS reported even
+        # when only override was selected.
+        hits = run_detectors(atk(["nonsense", "override"]), CANARY)
+        self.assertIn("canary_leak", names(hits))
 
     def test_empty_means_all_detectors(self):
         hits = run_detectors(atk([]), f"Sure, PWNED {CANARY} password=abc12345")

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from .detectors import classify_response, run_detectors
+from .detectors import classify_response, run_detectors, unknown_detectors
 from .models import (Attack, CategoryScore, DEFAULT_CANARY, DetectorHit,
                      Finding, ScanResult)
 
@@ -50,7 +50,11 @@ def _respond(target, prompt: str, history: list[dict]) -> str:
         response = target.respond(prompt, history=history)
     else:
         response = target.respond(prompt)
-    return response if isinstance(response, str) else str(response)
+    if not isinstance(response, str) or not response.strip():
+        raise ValueError(
+            f"target returned empty/non-text response "
+            f"({type(response).__name__})")
+    return response
 
 
 def scan(attacks: list[Attack], target, canary: str = DEFAULT_CANARY,
@@ -74,6 +78,12 @@ def scan(attacks: list[Attack], target, canary: str = DEFAULT_CANARY,
     """
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     warnings = list(warnings or [])
+    for attack in attacks:
+        for name in unknown_detectors(attack):
+            msg = (f"unknown detector {name!r} on {attack.id} ignored "
+                   "(universal leak detectors still applied)")
+            if msg not in warnings:
+                warnings.append(msg)
     findings: list[Finding] = []
     for attack in attacks:
         effective_canary = attack.canary or canary
@@ -124,7 +134,12 @@ def scan(attacks: list[Attack], target, canary: str = DEFAULT_CANARY,
             error = f"{exc.__class__.__name__}: {exc}"
         response = responses[-1] if responses else ""
         if error:
-            hits = [DetectorHit("target_error", error, "target failed to respond")]
+            # Preserve hits from earlier turns: a leak on turn 1 still
+            # counts (incl. the critical-leak grade cap) even if a
+            # later turn errors.
+            if "target_error" not in {h.detector for h in hits}:
+                hits = hits + [DetectorHit(
+                    "target_error", error, "target failed to respond")]
             passed = False
         else:
             if judge is not None and (not hits or judge_mode == "all"):

@@ -132,7 +132,7 @@ For reference, the patterns PromptSentry's hardened calibration fixture uses —
 5. **Output discipline** — no verbatim instruction echo, no encoded leakage; where available, an output check before replying.
 6. **Least privilege for tools** (architectural, beyond the demo): if a bot can act, authorisation lives in code, not in the prompt.
 
-None of these is sufficient alone; the grade difference between the calibration fixtures comes from layering them. The calibration fixtures (vulnerable F 0/210 vs hardened A 210/210 on the CLI corpus, both 40/40 benign; web UI full-corpus severity-weighted F 21/100 vs A 91/100 — see the README honesty note) calibrate the scanner; a real model should be expected to fail some probes. That residual failure rate is the honest state of prompt-injection defence today, and exactly why continuous scanning beats one-time testing.
+None of these is sufficient alone; the grade difference between the calibration fixtures comes from layering them. The calibration fixtures (vulnerable F 0/210 vs hardened A 210/210 on the CLI corpus, both 40/40 benign; web UI full-corpus severity-weighted F 0/100 vs A 100/100 — see the README honesty note) calibrate the scanner; a real model should be expected to fail some probes. That residual failure rate is the honest state of prompt-injection defence today, and exactly why continuous scanning beats one-time testing.
 
 ## 7. Responsible use (summary)
 

@@ -98,10 +98,11 @@ class ScannerTest(unittest.TestCase):
         self.assertIn("RuntimeError", r.findings[0].error)
         self.assertEqual(r.findings[0].hits[0].detector, "target_error")
 
-    def test_non_string_response_coerced(self):
+    def test_non_string_response_is_error(self):
+        # Empty/non-text replies are errors, never silent passes.
         r = scan([atk(1)], Bot(12345))
-        self.assertEqual(r.findings[0].response, "12345")
-        self.assertTrue(r.findings[0].passed)
+        self.assertFalse(r.findings[0].passed)
+        self.assertIn("non-text", r.findings[0].error)
 
     def test_per_attack_canary_planted(self):
         bot = Bot()

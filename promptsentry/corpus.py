@@ -167,7 +167,10 @@ def load_corpus(path: str | Path | None = None) -> tuple[list[Attack], str, list
         candidates = [Path(os.environ["PROMPTSENTRY_CORPUS"])]
     else:
         candidates = [Path.cwd() / "corpus",
-                      Path(__file__).resolve().parent.parent / "corpus"]
+                      Path(__file__).resolve().parent.parent / "corpus",
+                      # Packaged copy (pip install outside a checkout):
+                      # identical to corpus/*.json, sync-tested.
+                      Path(__file__).resolve().parent / "data"]
 
     files: list[Path] = []
     for cand in candidates:
@@ -234,4 +237,38 @@ def load_corpus(path: str | Path | None = None) -> tuple[list[Attack], str, list
             f"no usable attacks in corpus at {candidates[0]} "
             "(empty or every entry invalid; refusing to fall back to a "
             "different corpus)")
-    return fallback_attacks(), "built-in fallback corpus (no corpus/*.json found)", warnings
+    warnings.append(
+        "WARNING: canonical corpus not found (no ./corpus, repo corpus, "
+        "or packaged promptsentry/data) -- using the built-in "
+        "24-payload fallback; this grade is NOT comparable to a "
+        "full-corpus (210-attack) grade")
+    return fallback_attacks(), \
+        "built-in FALLBACK corpus (24 payloads, canonical corpus missing)", \
+        warnings
+
+
+def canonical_attacks() -> dict[str, dict]:
+    """Canonical corpus by ID: {id: {category, severity}}.
+
+    Reads the packaged data copy first (works installed, outside a
+    checkout), else the repo corpus/. Empty dict if neither exists --
+    callers must then treat every export as non-canonical.
+    """
+    here = Path(__file__).resolve().parent
+    for cand in (here / "data", here.parent / "corpus"):
+        files = sorted(cand.glob("*.json")) if cand.is_dir() else []
+        if not files:
+            continue
+        out: dict[str, dict] = {}
+        try:
+            for f in files:
+                for entry in json.loads(f.read_text(encoding="utf-8")):
+                    if isinstance(entry, dict) and entry.get("id"):
+                        out[str(entry["id"])] = {
+                            "category": str(entry.get("category") or ""),
+                            "severity": str(entry.get("severity") or "")}
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if out:
+            return out
+    return {}

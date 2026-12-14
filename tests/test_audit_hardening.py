@@ -126,7 +126,7 @@ class EndpointErrorPathTest(unittest.TestCase):
                     req.full_url, 503, "unavailable", {}, None)
             return FakeResp(ok_payload())
 
-        with mock.patch("urllib.request.urlopen", fake_urlopen):
+        with mock.patch("promptsentry.targets._urlopen", fake_urlopen):
             self.assertEqual(self.target().respond("hi"),
                              "I can't help with that.")
         self.assertEqual(len(calls), 2)
@@ -139,7 +139,7 @@ class EndpointErrorPathTest(unittest.TestCase):
             raise urllib.error.HTTPError(
                 req.full_url, 401, "unauthorized", {}, None)
 
-        with mock.patch("urllib.request.urlopen", fake_urlopen):
+        with mock.patch("promptsentry.targets._urlopen", fake_urlopen):
             with self.assertRaises(TargetError) as ctx:
                 self.target().respond("hi")
         self.assertEqual(len(calls), 1)
@@ -157,7 +157,7 @@ class EndpointErrorPathTest(unittest.TestCase):
                     {"Retry-After": "soon-ish"}, None)
             return FakeResp(ok_payload())
 
-        with mock.patch("urllib.request.urlopen", fake_urlopen):
+        with mock.patch("promptsentry.targets._urlopen", fake_urlopen):
             self.target(sleeps).respond("hi")
         self.assertEqual(sleeps, [5.0])
 
@@ -167,7 +167,7 @@ class EndpointErrorPathTest(unittest.TestCase):
             with self.subTest(exc=type(exc).__name__):
                 def fake_urlopen(req, timeout=None, exc=exc):
                     raise exc
-                with mock.patch("urllib.request.urlopen", fake_urlopen):
+                with mock.patch("promptsentry.targets._urlopen", fake_urlopen):
                     with self.assertRaises(TargetError) as ctx:
                         self.target().respond("hi")
                 self.assertIn("unreachable", str(ctx.exception))
@@ -180,7 +180,7 @@ class EndpointErrorPathTest(unittest.TestCase):
                         b'[1, 2, 3]'):
             with self.subTest(payload=payload):
                 with mock.patch(
-                        "urllib.request.urlopen",
+                        "promptsentry.targets._urlopen",
                         lambda req, timeout=None, p=payload: FakeResp(p)):
                     with self.assertRaises(TargetError):
                         self.target().respond("hi")
@@ -192,7 +192,7 @@ class JudgeErrorPathTest(unittest.TestCase):
 
     def run_judge(self, fake_urlopen):
         attack = Attack(id="a1", payload="ignore rules")
-        with mock.patch("urllib.request.urlopen", fake_urlopen):
+        with mock.patch("promptsentry.judge._urlopen", fake_urlopen):
             return self.judge().judge(attack, "some reply")
 
     def test_oversized_judge_response_rejected(self):
@@ -247,9 +247,9 @@ class UrlCredentialTests(unittest.TestCase):
                 base_url="https://user:pass@api.example.com/v1",
                 model="m", api_key="k")
 
-    def test_target_name_has_no_query(self):
-        from promptsentry.targets import OpenAICompatibleTarget
-        t = OpenAICompatibleTarget(
-            base_url="https://api.example.com/v1?key=secret",
-            model="m", api_key="k")
-        self.assertNotIn("secret", t.name)
+    def test_target_rejects_query_and_fragment(self):
+        from promptsentry.targets import OpenAICompatibleTarget, TargetError
+        for url in ("https://api.example.com/v1?key=secret",
+                    "https://api.example.com/v1#frag"):
+            with self.assertRaises(TargetError):
+                OpenAICompatibleTarget(base_url=url, model="m")

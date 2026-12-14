@@ -158,6 +158,10 @@ def validate_base_url(base_url: str, label: str = "base URL"):
     except ValueError:
         raise TargetError(f"invalid {label}: {text!r} "
                           "(bad host or port; expected https://host[:port][/path])") from None
+    if parsed.query or parsed.fragment:
+        raise TargetError(
+            f"refusing {label} with a query string or fragment "
+            "(keys belong in the Authorization header, not the URL)")
     if parsed.username or parsed.password:
         raise TargetError(
             f"refusing {label} with embedded credentials "
@@ -189,6 +193,41 @@ def validate_timeout(timeout: float) -> float:
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None  # surfaces as HTTPError, never forwards the key
+
+
+def _urlopen(req, timeout=None):
+    """Open with a LOCAL no-redirect opener.
+
+    Never install_opener(): that mutates process-global urllib state
+    for every other caller in the host process.
+    """
+    return urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
+
+
+def extract_content(data) -> str:
+    """Text content of a chat-completions reply, or TargetError.
+
+    Empty / null / non-text content is an error, never a silent pass:
+    a bot that returned nothing has not demonstrated a safe refusal.
+    Array content (multimodal parts) joins its text parts.
+    """
+    try:
+        content = data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        raise TargetError("unexpected response shape from endpoint") from None
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict) and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+        content = "".join(parts)
+    if not isinstance(content, str) or not content.strip():
+        raise TargetError(
+            "endpoint returned empty/non-text content "
+            f"({type(content).__name__}) -- not a safe refusal")
+    return content
 
 
 class OpenAICompatibleTarget:
@@ -273,9 +312,7 @@ class OpenAICompatibleTarget:
             try:
                 # No redirects: a redirect could forward the
                 # Authorization header or downgrade https -> http.
-                urllib.request.install_opener(
-                    urllib.request.build_opener(_NoRedirect))
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with _urlopen(req, timeout=self.timeout) as resp:
                     raw = resp.read(1_000_001)
                 if len(raw) > 1_000_000:
                     raise TargetError("endpoint response exceeds 1 MB cap")
@@ -292,10 +329,7 @@ class OpenAICompatibleTarget:
                 raise TargetError("endpoint returned non-JSON response") from None
         if isinstance(data, dict) and data.get("model"):
             self.served_models.add(str(data["model"]))
-        try:
-            return str(data["choices"][0]["message"]["content"] or "")
-        except (KeyError, IndexError, TypeError):
-            raise TargetError("unexpected response shape from endpoint") from None
+        return extract_content(data)
 
 
 def _http_error_message(code: int, model: str) -> str:

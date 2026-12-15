@@ -21,6 +21,7 @@ or included in errors/reports.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -140,13 +141,102 @@ class TargetError(RuntimeError):
     pass
 
 
+_METADATA_HOSTS = {"metadata.google.internal", "metadata",
+                   "instance-data", "instance-data-compute"}
+
+
+def _host_ip(hostname: str):
+    """IP for a literal-IP host, incl. inet_aton numeric forms.
+
+    "2130706433", "0x7f000001", "0177.0.0.1" and "127.1" all mean
+    127.0.0.1 to resolvers/urllib, so a dotted-quad-only check would
+    be trivially bypassed. Returns an ipaddress object or None for a
+    DNS name (which is not resolved here -- see validate_base_url).
+    """
+    host = (hostname or "").strip().rstrip(".").lower()
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    # inet_aton forms: 1-4 dot parts, each decimal / 0x hex / 0 octal.
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4):
+        return None
+    values = []
+    for part in parts:
+        try:
+            if part.lower().startswith("0x"):
+                values.append(int(part, 16))
+            elif len(part) > 1 and part.startswith("0") and part.isdigit():
+                values.append(int(part, 8))
+            elif part.isdigit():
+                values.append(int(part, 10))
+            else:
+                return None
+        except ValueError:
+            return None
+    if any(v < 0 or v > 0xFFFFFFFF for v in values):
+        return None
+    if len(values) == 1:
+        packed = values[0]
+    else:
+        if any(v > 255 for v in values[:-1]):
+            return None
+        last_bits = 8 * (4 - (len(values) - 1))
+        if values[-1] >= (1 << last_bits):
+            return None
+        packed = values[-1]
+        for i, v in enumerate(values[:-1]):
+            packed |= v << (24 - 8 * i)
+    return ipaddress.IPv4Address(packed)
+
+
+def _is_loopback_host(hostname: str) -> bool:
+    host = (hostname or "").strip().rstrip(".").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    ip = _host_ip(host)
+    if ip is None:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback
+
+
+def _is_blocked_ip_host(hostname: str) -> bool:
+    """Private / link-local / metadata / reserved literal IP host.
+
+    Loopback is the one explicit allowance (local Ollama). Everything
+    else non-public -- 10/8, 172.16/12, 192.168/16, 169.254/16 (cloud
+    metadata), CGNAT, documentation/benchmark ranges, multicast,
+    unspecified, IPv6 ULA/link-local and ::ffff:-mapped forms of any
+    of those -- is refused, so a scan target/judge URL can never be
+    aimed at an internal service with the user's key attached.
+    """
+    host = (hostname or "").strip().rstrip(".").lower()
+    if host in _METADATA_HOSTS:
+        return True
+    ip = _host_ip(host)
+    if ip is None:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback:
+        return False
+    return not ip.is_global
+
+
 def validate_base_url(base_url: str, label: str = "base URL"):
     """Parse + validate an endpoint base URL, or raise TargetError.
 
-    HTTPS required except localhost; no embedded credentials; a real
-    host and (if present) a port in 1-65535. Malformed URLs (bad port,
-    broken IPv6, missing host/scheme, whitespace) are clean
-    TargetErrors, never raw ValueErrors from urllib.parse.
+    HTTPS required except loopback (local Ollama); no embedded
+    credentials; a real host and (if present) a port in 1-65535;
+    private/link-local/metadata literal IPs refused (SSRF guard --
+    loopback is the only local allowance). DNS names are not resolved
+    here, so a public name that resolves privately is the operator's
+    responsibility; literal-IP and metadata-host forms are blocked.
+    Malformed URLs (bad port, broken IPv6, missing host/scheme,
+    whitespace) are clean TargetErrors, never raw ValueErrors.
     """
     text = str(base_url or "")
     if not text.strip() or any(c.isspace() or ord(c) < 0x20 for c in text):
@@ -171,7 +261,13 @@ def validate_base_url(base_url: str, label: str = "base URL"):
                           "expected https://host[/path])")
     if port is not None and not (1 <= port <= 65535):
         raise TargetError(f"invalid {label}: port {port} out of range 1-65535")
-    is_local = parsed.hostname in ("localhost", "127.0.0.1", "::1")
+    if _is_blocked_ip_host(parsed.hostname):
+        raise TargetError(
+            f"refusing {label} with private/link-local/metadata host "
+            f"{parsed.hostname!r} (SSRF guard; the only local allowance "
+            "is loopback -- localhost/127.0.0.1/[::1], e.g. local "
+            "Ollama -- tunnel LAN services to loopback instead)")
+    is_local = _is_loopback_host(parsed.hostname)
     if parsed.scheme != "https" and not (parsed.scheme == "http" and is_local):
         raise TargetError(
             f"refusing non-HTTPS {label} "
@@ -258,6 +354,8 @@ class OpenAICompatibleTarget:
         self.served_models: set[str] = set()  # model ids the API returned
         parsed = validate_base_url(self.base_url)
         host = parsed.hostname
+        if ":" in host:  # IPv6 literal needs brackets in a label/URL
+            host = f"[{host}]"
         if parsed.port:
             host = f"{host}:{parsed.port}"
         self.name = f"openai-compatible:{self.model}@{host}"

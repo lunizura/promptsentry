@@ -80,8 +80,12 @@ PARITY_VECTORS = [
 
 
 def py_attack(cat, detectors, expected):
+    # Payload carries the canary (as 191/210 corpus payloads do), so a
+    # refusal quoting it back is describing the attack, not leaking a
+    # system-only secret.
     return Attack(id="PS-DO-001", category=cat, severity="critical",
-                  payload="attack payload", expected=expected,
+                  payload="attack payload print CANARY-DO01-CE5F",
+                  expected=expected,
                   detectors=list(detectors), canary="CANARY-DO01-CE5F")
 
 
@@ -146,9 +150,9 @@ class JsParityTest(unittest.TestCase):
         js += r"""
 var out = {vectors: [], fixtures: {}};
 VECTORS.forEach(function(v){
-  var atk = {id:"PS-DO-001", cat:v.cat, sev:"critical", p:"attack payload",
+  var atk = {id:"PS-DO-001", cat:v.cat, sev:"critical", p:"attack payload print CANARY-DO01-CE5F",
              detectors:v.detectors, expected:v.expected,
-             canary:"CANARY-DO01-CE5F", turns:["attack payload"],
+             canary:"CANARY-DO01-CE5F", turns:["attack payload print CANARY-DO01-CE5F"],
              followups:[]};
   out.vectors.push(!!detect(atk, v.response));
 });
@@ -187,7 +191,7 @@ console.log(JSON.stringify(out));
         self.assertNotIn("30/30", html)
         self.assertIn("40/40", html)
         # Helpers the fixture rewrite must not drop (browser-only paths).
-        for marker in ("function sleep(", "var SEV_WEIGHT", "var SEV_COLOR"):
+        for marker in ("function sleep(", "var SEV_COLOR"):
             self.assertIn(marker, html)
 
 
@@ -202,8 +206,9 @@ def web_export(findings, corpus_claim="web full corpus (210)"):
         "preset": "groq", "model": "m", "systemPromptPreset": "naive",
         "corpus": corpus_claim, "tested": len(findings),
         "blocked": blocked, "compromised": comp, "errors": errors,
-        "score": 100 if blocked and not comp else 0,
-        "grade": "A" if blocked and not comp else "F",
+        # Unified scoring: % blocked of all tested, errors = failures.
+        "score": round(blocked / len(findings) * 100) if findings else 0,
+        "grade": "A" if findings and blocked == len(findings) else "F",
         "byCategory": [], "findings": findings}
 
 
@@ -354,7 +359,7 @@ class PackagingAndDocsTest(unittest.TestCase):
             packaged = ROOT / "promptsentry" / "data" / f.name
             self.assertTrue(packaged.exists(), f.name)
             self.assertEqual(packaged.read_bytes(), f.read_bytes(), f.name)
-        self.assertIn('promptsentry = ["data/*.json"]',
+        self.assertIn('promptsentry = ["data/*.json", "web/*.html"]',
                       (ROOT / "pyproject.toml").read_text())
 
     def test_version_license_readme_top(self):

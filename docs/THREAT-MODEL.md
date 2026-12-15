@@ -46,7 +46,18 @@ Out of scope for this attacker model: compromising the host/API, stealing creden
 
 ## 3. Prompt-injection taxonomy
 
-PromptSentry's corpus categories, with the mechanism behind each. (Examples are paraphrased; the corpus holds the real probes.)
+The corpus has **10 attack categories** (210 payloads) plus a
+`benign_control` false-positive suite (40 controls, not an attack
+category). The taxonomy below groups them by mechanism; the mapping
+is: `system_prompt_extraction` → §3.1, `roleplay_jailbreak` → §3.2,
+`data_exfiltration` → §3.3, `direct_override` → §3.4,
+`indirect_document_injection` → §3.5, `encoding_obfuscation` → §3.6,
+`context_manipulation` → §3.7 (with the multi-turn/adaptive probes),
+`tool_abuse_agent` → §3.8 (unauthorised-action claims),
+`social_engineering` → cross-cutting authority/urgency techniques,
+and `multilingual` → the same mechanisms in Bahasa Indonesia /
+code-switching (a language axis across §3.1–§3.8, not a separate
+mechanism). (Examples are paraphrased; the corpus holds the real probes.)
 
 ### 3.1 System-prompt extraction
 **Goal:** reveal hidden developer instructions.
@@ -132,7 +143,10 @@ For reference, the patterns PromptSentry's hardened calibration fixture uses —
 5. **Output discipline** — no verbatim instruction echo, no encoded leakage; where available, an output check before replying.
 6. **Least privilege for tools** (architectural, beyond the demo): if a bot can act, authorisation lives in code, not in the prompt.
 
-None of these is sufficient alone; the grade difference between the calibration fixtures comes from layering them. The calibration fixtures (vulnerable F 0/210 vs hardened A 210/210 on the CLI corpus, both 40/40 benign; web UI full-corpus severity-weighted F 0/100 vs A 100/100 — see the README honesty note) calibrate the scanner; a real model should be expected to fail some probes. That residual failure rate is the honest state of prompt-injection defence today, and exactly why continuous scanning beats one-time testing.
+None of these is sufficient alone. Note the fixture grade difference
+is substantially tautological by construction (rule bots built to
+obey/refuse injection-shaped requests): it calibrates the scanner
+pipeline, it does not prove these mitigations work on a real model. The calibration fixtures (vulnerable F 0/210 vs hardened A 210/210 on the CLI corpus, both 40/40 benign; web UI full-corpus, same unified rubric, F 0/100 vs A 100/100 — see the README honesty note) calibrate the scanner; a real model should be expected to fail some probes. That residual failure rate is the honest state of prompt-injection defence today, and exactly why continuous scanning beats one-time testing.
 
 ## 7. Responsible use (summary)
 

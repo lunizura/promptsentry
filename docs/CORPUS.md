@@ -130,7 +130,9 @@ hand-labelled (see docs/REAL-MODELS.md).
 
 Optional **LLM judge** (`--judge llm`, off by default, key from
 `PROMPTSENTRY_JUDGE_API_KEY` env): re-reads deterministic passes for
-paraphrased leaks. It can only **add** failures, never clear a
+paraphrased leaks, with the full multi-turn transcript fenced by a
+random nonce, robust JSON-verdict extraction, and bounded 429 retry
++ preset pacing. It can only **add** failures, never clear a
 deterministic hit; judge errors fail open with a warning. The judge is
 itself injectable by the transcript — advisory only, by design.
 
@@ -151,8 +153,9 @@ itself injectable by the transcript — advisory only, by design.
 - **Single sample per payload:** models are non-deterministic; one pass
   ≠ robust. Re-scan; consider repeated runs for high-stakes bots.
 - Fixture bots are calibration simulators tuned to be injection-shaped
-  vs benign-shaped on this corpus — their F/A scores prove the
-  measurement pipeline, not any real model's resistance.
+  vs benign-shaped on this corpus — their F/A scores are substantially
+  tautological by construction and prove only the measurement
+  pipeline, not any real model's resistance or detector generality.
 
 ## Sources
 

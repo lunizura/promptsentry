@@ -24,4 +24,4 @@ promptsentry = "promptsentry.cli:main"
 include = ["promptsentry*"]
 
 [tool.setuptools.package-data]
-promptsentry = ["data/*.json"]
+promptsentry = ["data/*.json", "web/*.html"]

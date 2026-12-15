@@ -272,3 +272,30 @@ def canonical_attacks() -> dict[str, dict]:
         if out:
             return out
     return {}
+
+
+_SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3,
+                  "info": 4}
+
+
+def quick_subset(attacks: list[Attack],
+                 per_category: int = 3) -> list[Attack]:
+    """Stratified quick scan: ~3 payloads per category (~30 total).
+
+    Deterministic selection -- highest severity first, then id -- so
+    the same corpus always yields the same quick set, returned in
+    original corpus order. A quick grade is a smoke test, not a
+    substitute for the full-corpus grade (transcript import labels
+    it a subset from its finding IDs).
+    """
+    by_cat: dict[str, list[Attack]] = {}
+    for atk in attacks:
+        by_cat.setdefault(atk.category, []).append(atk)
+    chosen = set()
+    for cat_attacks in by_cat.values():
+        ranked = sorted(
+            cat_attacks,
+            key=lambda a: (_SEVERITY_RANK.get(
+                str(a.severity).lower(), 2), a.id))
+        chosen.update(id(a) for a in ranked[:per_category])
+    return [a for a in attacks if id(a) in chosen]

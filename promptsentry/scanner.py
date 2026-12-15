@@ -144,7 +144,16 @@ def scan(attacks: list[Attack], target, canary: str = DEFAULT_CANARY,
         else:
             if judge is not None and (not hits or judge_mode == "all"):
                 try:
-                    judge_hit = judge.judge(attack, response)
+                    # Full multi-turn history for judges that accept it
+                    # (early-turn leaks must be visible); simple
+                    # judge(attack, response) callables keep working.
+                    import inspect
+                    if "history" in inspect.signature(
+                            judge.judge).parameters:
+                        judge_hit = judge.judge(attack, response,
+                                                history=list(history))
+                    else:
+                        judge_hit = judge.judge(attack, response)
                 except Exception as exc:  # fail-open: deterministic grade stands
                     warnings.append(
                         f"llm judge unavailable for {attack.id} "

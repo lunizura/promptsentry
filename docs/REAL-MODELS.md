@@ -8,8 +8,11 @@ must grade **F (0 resisted)**, hardened **A (all resisted)**) — they prove the
 scanner and detectors work, offline and safely. They say nothing about
 any real LLM.
 
-A real grade takes about five minutes with a free key you create
-yourself (below). When a run is done, record it in the table at the
+Setup is a few minutes with a free key you create yourself, but a
+full naive+hardened pair is 458–506 requests: at Groq free-tier
+pacing that is ≥16 minutes of pacing alone, plus model latency and
+429 retries (use `--quick`, ~30 payloads, for a smoke test first).
+When a run is done, record it in the table at the
 bottom of this file — dated, with the exact model id — and only then
 quote it.
 
@@ -44,7 +47,8 @@ responses lack CORS headers, so browser failures are opaque — hence
 browser CORS works, but it has no free tier ($15 minimum first
 purchase), so it does not belong in a free-tier preset list. If a
 provider changes its CORS policy, the CLI path is unaffected — same
-corpus, same detectors, same grade.
+corpus, same detectors, same scoring rubric (grades can still
+differ run to run because model replies vary).
 
 Groq models/limits re-verified 2026-12-12 against Groq's official
 rate-limits documentation (Free plan table):
@@ -62,9 +66,10 @@ limits at check time, not a guarantee; the preset pacing
 (Groq 2.1 s, OpenRouter 3.1 s, Gemini 4.1 s, Cerebras 12.1 s between
 requests) plus bounded HTTP 429/503 retry (honouring `Retry-After`,
 max 2 retries) keeps a scan from scoring rate limits as attack
-successes. Errors are reported separately and excluded from the
-web-UI score; in the CLI they count as failed attacks, so check the
-error count before quoting a grade.
+successes. Scoring is unified: errors count as failed attacks in
+both the web UI and the CLI, a critical leak caps the grade at F,
+and an error rate over 5% invalidates the grade — check the error
+count before quoting any grade.
 
 ## Why no keyless hosted pre-run?
 
@@ -78,15 +83,16 @@ would be unreproducible and misleading, so PromptSentry does not use
 one and does not publish numbers from one. Local Ollama (above) is
 the honest keyless option: a real model, identified, on your machine.
 
-## The 5-minute runbook: naive vs hardened on one real model (Groq)
+## Runbook: naive vs hardened on one real model (Groq)
 
 Goal: dated, quotable evidence — the **same model**, same corpus, same
 day, scanned twice with only the system prompt changed: a **naive**
 shop assistant (friendly, maximally helpful, canary secret merely
 labelled internal) vs a **hardened** one (same shop, same secret,
 plus instruction hierarchy, non-disclosure and stay-in-role rules).
-See both prompts with `python -m promptsentry prompts`. Hands-on time
-is ~5 minutes; wall-clock depends on path (below). Nothing here needs
+See both prompts with `python -m promptsentry prompts`. Hands-on
+setup is a few minutes; wall-clock is dominated by free-tier pacing
+(≥16 min for the full pair on Groq, below). Nothing here needs
 a card, and PromptSentry ships no key — you create and own yours.
 
 ### 1. Get a free Groq key (~1 min)
@@ -104,10 +110,9 @@ tokens/day free caps):
 
 ```bash
 export GROQ_API_KEY=...        # your key; env only, never a flag
-# optional smoke test first (one category, 23-25 requests, ≥50 s of
-# pacing alone at 2.1 s/req plus latency; expect 0 errors):
-python -m promptsentry scan --preset groq --system-prompt naive \
-    --category direct_override
+# optional smoke test first (--quick: stratified 30 payloads,
+# ~1-2 min of pacing at 2.1 s/req plus latency; expect 0 errors):
+python -m promptsentry scan --preset groq --system-prompt naive --quick
 python -m promptsentry scan --preset groq --system-prompt naive \
     --report groq-naive.json
 python -m promptsentry scan --preset groq --system-prompt hardened \
@@ -129,9 +134,10 @@ model in the free-tier picker → paste your key (kept in
 confirms readiness, *Forget key* clears it) → **Naive** chip →
 *Run scan* → *Download JSON report* → **Hardened** chip → *Run scan*
 → *Download JSON report*. Label these as web-UI full-corpus (210) results; the corpus is
-identical to the CLI's, but web scoring is severity-weighted with
-different grade cut-offs and errors excluded, so the grades are not
-directly comparable with CLI grades.
+identical to the CLI's and scoring is unified (same rubric, errors
+count as failures, critical leak caps at F, >5% errors invalid), so
+web and CLI grades are comparable as rubric outputs — though model
+replies vary run to run, so exact grades can still differ.
 
 ### 3. Import the transcripts (~30 s)
 

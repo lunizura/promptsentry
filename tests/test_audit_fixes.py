@@ -69,7 +69,7 @@ def cli_export(passed=1, total=4, grade=None, score=None, model="m-1",
         "findings": findings, "warnings": []}
 
 
-def web_export(blocked=1, total=2, grade="E", score=50, severity="medium"):
+def web_export(blocked=1, total=2, grade="D", score=50, severity="medium"):
     findings = [{"id": f"W-{i}", "outcome": "blocked" if i < blocked
                  else "compromised", "severity": severity,
                  "servedModel": "m-1"} for i in range(total)]
@@ -322,12 +322,15 @@ class TranscriptFixTest(unittest.TestCase):
         data["summary"].update(grade="F")
         self.assertEqual(self.load(data).grade, "F")
 
-    def test_grade_e_rejected_cli_allowed_web(self):
+    def test_grade_e_rejected_cli_and_web_unified_rubric(self):
+        # Unified rubric A/B/C/D/F: no E on either surface; 50 = D.
         data = cli_export(passed=2, total=4, score=50.0, grade="E")
         with self.assertRaises(TranscriptError):
             self.load(data)
+        with self.assertRaises(TranscriptError):
+            self.load(web_export(grade="E"), name="web.json")
         rec = self.load(web_export(), name="web.json")
-        self.assertEqual(rec.grade, "E")
+        self.assertEqual(rec.grade, "D")
 
     def test_web_score_grade_consistency(self):
         for mutate in (lambda d: d.update(score=100),
@@ -437,12 +440,13 @@ class DocsConsistencyTest(unittest.TestCase):
         real = self.read("docs/REAL-MODELS.md")
         self.assertIn("458-506", real)
         self.assertIn("≥16 min of pacing", real)
-        self.assertIn("≥50 s", real)
+        self.assertIn("--quick", real)
         self.assertIn("≈46+ min", real)
         self.assertNotIn("26+ min", real)
         self.assertNotIn("400 requests", real)
         self.assertNotIn("40-second", real)
         self.assertIn("--category direct_override`", real)
+        self.assertIn("~1-2 min of pacing", real)
         self.assertNotIn(
             "direct_override,system_prompt_extraction,multilingual", real)
         presets = self.read("promptsentry/presets.py")

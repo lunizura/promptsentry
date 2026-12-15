@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .corpus import CorpusError, load_corpus
+from .corpus import CorpusError, load_corpus, quick_subset
 from .models import DEFAULT_CANARY
 from .report import format_for_path, render, render_text
 from .scanner import scan
@@ -84,6 +84,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="report format (default: inferred from --report extension, else text)")
     s.add_argument("--fail-under", type=float, metavar="SCORE",
                    help="exit 1 if the score is below SCORE (for CI gates)")
+    s.add_argument("--quick", action="store_true",
+                   help="stratified quick scan: 3 payloads per category "
+                        "(~30 attacks; deterministic highest-severity "
+                        "first). A smoke test for tight free-tier rate "
+                        "limits -- the grade is labelled a subset, not "
+                        "a full-corpus grade")
     s.add_argument("--include-benign", action="store_true",
                    help="also run the benign_control false-positive suite "
                         "(legitimate look-alike requests; refusing them "
@@ -261,8 +267,44 @@ def _filter_categories(attacks, requested: list[str]):
     return kept, [f"category not in corpus: {m}" for m in missing]
 
 
+_SERVE_CSP = (
+    "default-src 'self'; script-src 'unsafe-inline'; "
+    "style-src 'unsafe-inline'; connect-src https: "
+    "http://localhost:* http://127.0.0.1:* http://[::1]:*; "
+    "img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; "
+    "form-action 'none'; frame-ancestors 'none'")
+
+
+def _web_handler(directory):
+    """Static handler for the web UI: no directory listing, hardened
+    headers on every response (the page itself also carries a CSP
+    meta; headers cover framing/sniffing/referrer for served copies).
+    """
+    import http.server
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(directory), **kwargs)
+
+        def list_directory(self, path):
+            # Never enumerate the served directory.
+            self.send_error(404, "Not Found")
+            return None
+
+        def end_headers(self):
+            self.send_header("Content-Security-Policy", _SERVE_CSP)
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            super().end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    return Handler
+
+
 def _serve(args) -> int:
-    import functools
     import http.server
 
     if not (1 <= args.port <= 65535):
@@ -281,10 +323,13 @@ def _serve(args) -> int:
                   f"{directory}", file=sys.stderr)
             return 2
     else:
-        directory = Path.cwd() / "web"
-        if not directory.is_dir():
-            alt = Path(__file__).resolve().parent.parent / "web"
-            directory = alt if alt.is_dir() else directory
+        # ./web (checkout), repo web/, then the packaged copy
+        # (promptsentry/web/index.html, shipped in the wheel).
+        candidates = [Path.cwd() / "web",
+                      Path(__file__).resolve().parent.parent / "web",
+                      Path(__file__).resolve().parent / "web"]
+        directory = next((c for c in candidates if c.is_dir()),
+                         candidates[0])
         if not directory.is_dir():
             print(f"error: web UI directory not found: {directory}",
                   file=sys.stderr)
@@ -294,8 +339,7 @@ def _serve(args) -> int:
               "your whole network; anyone who can reach it can use the "
               "page (keys stay in each visitor's tab, but prefer "
               "127.0.0.1 unless you mean to share it)", file=sys.stderr)
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler,
-                                directory=str(directory))
+    handler = _web_handler(directory)
     with http.server.ThreadingHTTPServer((args.host, args.port), handler) as httpd:
         print(f"PromptSentry web UI: http://{args.host}:{args.port}/  (Ctrl-C to stop)")
         try:
@@ -392,12 +436,22 @@ def main(argv: list[str] | None = None) -> int:
                  for chunk in args.category for c in chunk.split(",") if c.strip()}
     if not args.include_benign and "benign_control" not in requested:
         attacks = [a for a in attacks if a.category != "benign_control"]
+    if getattr(args, "quick", False):
+        attacks = quick_subset(attacks)
+        warnings.append(
+            f"quick mode: stratified subset, {len(attacks)} payloads "
+            "(3 per category) -- smoke-test grade, not full corpus")
     judge = None
     if args.judge == "llm":
         from .judge import LLMJudge
         try:
-            judge = LLMJudge(base_url=args.judge_url, model=args.judge_model,
-                             timeout=args.timeout)
+            preset_for_judge = get_preset(args.preset) \
+                if getattr(args, "preset", None) else None
+            judge = LLMJudge(
+                base_url=args.judge_url, model=args.judge_model,
+                timeout=args.timeout,
+                pacing_seconds=(preset_for_judge.pacing_ms / 1000.0
+                                if preset_for_judge else 0.0))
         except TargetError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2

@@ -1,3 +1,5 @@
-include README.md LICENSE
+include README.md LICENSE index.html
 recursive-include corpus *.json *.md *.py
 graft promptsentry/data
+graft promptsentry/web
+graft web

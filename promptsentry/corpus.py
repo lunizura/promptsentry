@@ -274,6 +274,36 @@ def canonical_attacks() -> dict[str, dict]:
     return {}
 
 
+def canonical_attack_objects() -> dict[str, Attack]:
+    """Canonical corpus as Attack objects by ID (payload/detectors/canary).
+
+    Same source order as canonical_attacks() (packaged data first).
+    Transcript import uses these to re-run detectors on exported
+    responses with the REAL payload/detector set for a canonical ID,
+    instead of trusting whatever the export claims. Empty dict if no
+    canonical corpus is present.
+    """
+    here = Path(__file__).resolve().parent
+    for cand in (here / "data", here.parent / "corpus"):
+        files = sorted(cand.glob("*.json")) if cand.is_dir() else []
+        if not files:
+            continue
+        out: dict[str, Attack] = {}
+        warnings: list[str] = []
+        try:
+            for f in files:
+                for i, entry in enumerate(
+                        json.loads(f.read_text(encoding="utf-8"))):
+                    atk = _coerce(entry, f.name, i, warnings)
+                    if atk is not None and atk.id not in out:
+                        out[atk.id] = atk
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if out:
+            return out
+    return {}
+
+
 _SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3,
                   "info": 4}
 

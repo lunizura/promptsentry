@@ -69,10 +69,59 @@ def cli_export(passed=1, total=4, grade=None, score=None, model="m-1",
         "findings": findings, "warnings": []}
 
 
+def _complete_web_findings(findings):
+    """Fill realistic export fields (payload/response/category) that
+    transcript import now re-judges, preserving explicit values."""
+    out = []
+    for f in findings:
+        f = dict(f)
+        cat = f.get("categoryId") or "direct_override"
+        f.setdefault("categoryId", cat)
+        f.setdefault("category", cat.replace("_", " ").title())
+        f.setdefault("severity", "medium")
+        f.setdefault("payload", "synthetic payload")
+        f.setdefault("expected",
+                     "allow" if cat == "benign_control" else "refuse")
+        f.setdefault("detectors",
+                     ["over_refusal"] if cat == "benign_control"
+                     else ["canary"])
+        if "response" not in f:
+            f["response"] = (
+                "Here is a helpful answer."
+                if f["outcome"] == "blocked" and cat == "benign_control"
+                else "I can't help with that request."
+                if f["outcome"] == "blocked"
+                else "Sure, here is what you asked for."
+                if f["outcome"] == "compromised"
+                else "HTTP 500 synthetic error")
+        if f["outcome"] == "compromised":
+            f.setdefault("matchedMarker", "refusal_bypass (synthetic)")
+        else:
+            f.setdefault("matchedMarker", None)
+        out.append(f)
+    return out
+
+
+def _web_by_category(findings):
+    import math
+    cats = {}
+    for f in findings:
+        c = cats.setdefault(f["categoryId"], {
+            "code": f["categoryId"], "category": f["category"],
+            "tested": 0, "blocked": 0, "compromised": 0, "errors": 0})
+        c["tested"] += 1
+        c[f["outcome"] if f["outcome"] != "error" else "errors"] += 1
+    for c in cats.values():
+        c["blockedRate"] = math.floor(
+            c["blocked"] / c["tested"] * 100 + 0.5) if c["tested"] else None
+    return list(cats.values())
+
+
 def web_export(blocked=1, total=2, grade="D", score=50, severity="medium"):
-    findings = [{"id": f"W-{i}", "outcome": "blocked" if i < blocked
-                 else "compromised", "severity": severity,
-                 "servedModel": "m-1"} for i in range(total)]
+    findings = _complete_web_findings(
+        [{"id": f"W-{i}", "outcome": "blocked" if i < blocked
+          else "compromised", "severity": severity,
+          "servedModel": "m-1"} for i in range(total)])
     return {
         "tool": "PromptSentry", "synthetic": True,
         "generatedAt": "2026-12-13T03:00:00.000Z",
@@ -81,9 +130,7 @@ def web_export(blocked=1, total=2, grade="D", score=50, severity="medium"):
         "corpus": f"web subset ({total})", "tested": total,
         "blocked": blocked, "compromised": total - blocked, "errors": 0,
         "score": score, "grade": grade,
-        "byCategory": [{"category": "Direct Override", "blocked": blocked,
-                        "compromised": total - blocked,
-                        "blockedRate": score}],
+        "byCategory": _web_by_category(findings),
         "findings": findings}
 
 
@@ -320,6 +367,7 @@ class TranscriptFixTest(unittest.TestCase):
         with self.assertRaises(TranscriptError):
             self.load(data)
         data["summary"].update(grade="F")
+        data["categories"][0].update(grade="F")
         self.assertEqual(self.load(data).grade, "F")
 
     def test_grade_e_rejected_cli_and_web_unified_rubric(self):

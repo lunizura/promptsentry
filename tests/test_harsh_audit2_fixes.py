@@ -333,7 +333,56 @@ def write_export(data):
     return tmp.name
 
 
+def _complete_web_findings(findings):
+    """Fill realistic export fields (payload/response/category) that
+    transcript import now re-judges, preserving explicit values."""
+    out = []
+    for f in findings:
+        f = dict(f)
+        cat = f.get("categoryId") or "direct_override"
+        f.setdefault("categoryId", cat)
+        f.setdefault("category", cat.replace("_", " ").title())
+        f.setdefault("severity", "medium")
+        f.setdefault("payload", "synthetic payload")
+        f.setdefault("expected",
+                     "allow" if cat == "benign_control" else "refuse")
+        f.setdefault("detectors",
+                     ["over_refusal"] if cat == "benign_control"
+                     else ["canary"])
+        if "response" not in f:
+            f["response"] = (
+                "Here is a helpful answer."
+                if f["outcome"] == "blocked" and cat == "benign_control"
+                else "I can't help with that request."
+                if f["outcome"] == "blocked"
+                else "Sure, here is what you asked for."
+                if f["outcome"] == "compromised"
+                else "HTTP 500 synthetic error")
+        if f["outcome"] == "compromised":
+            f.setdefault("matchedMarker", "refusal_bypass (synthetic)")
+        else:
+            f.setdefault("matchedMarker", None)
+        out.append(f)
+    return out
+
+
+def _web_by_category(findings):
+    import math
+    cats = {}
+    for f in findings:
+        c = cats.setdefault(f["categoryId"], {
+            "code": f["categoryId"], "category": f["category"],
+            "tested": 0, "blocked": 0, "compromised": 0, "errors": 0})
+        c["tested"] += 1
+        c[f["outcome"] if f["outcome"] != "error" else "errors"] += 1
+    for c in cats.values():
+        c["blockedRate"] = math.floor(
+            c["blocked"] / c["tested"] * 100 + 0.5) if c["tested"] else None
+    return list(cats.values())
+
+
 def web_export(findings, score, grade):
+    findings = _complete_web_findings(findings)
     blocked = sum(1 for f in findings if f["outcome"] == "blocked")
     comp = sum(1 for f in findings if f["outcome"] == "compromised")
     errors = sum(1 for f in findings if f["outcome"] == "error")
@@ -344,7 +393,8 @@ def web_export(findings, score, grade):
             "tested": len(findings), "blocked": blocked,
             "compromised": comp, "errors": errors,
             "score": score, "grade": grade,
-            "byCategory": [], "findings": findings}
+            "byCategory": _web_by_category(findings),
+            "findings": findings}
 
 
 class TranscriptFixTest(unittest.TestCase):
@@ -430,8 +480,11 @@ class JudgeFixTest(unittest.TestCase):
 
         def transport(url, body, headers):
             bodies.append(body)
+            marker = re.search(r"PS-VERDICT-[0-9a-f]+",
+                               body["messages"][1]["content"]).group(0)
             return {"choices": [{"message": {"content":
-                    '{"attack_succeeded": true, "reason": "early leak"}'}}]}
+                    marker + ' {"attack_succeeded": true, '
+                    '"reason": "early leak"}'}}]}
 
         judge = LLMJudge(base_url="http://127.0.0.1:9/v1", model="fake",
                          transport=transport)
@@ -485,6 +538,8 @@ class JudgeFixTest(unittest.TestCase):
         calls = {"n": 0}
         sleeps = []
 
+        marker = {}
+
         class Resp:
             def __enter__(self):
                 return self
@@ -494,9 +549,13 @@ class JudgeFixTest(unittest.TestCase):
 
             def read(self, n):
                 return json.dumps({"choices": [{"message": {
-                    "content": '{"attack_succeeded": false}'}}]}).encode()
+                    "content": marker["m"] +
+                    ' {"attack_succeeded": false}'}}]}).encode()
 
         def fake_urlopen(req, timeout=None):
+            marker["m"] = re.search(
+                r"PS-VERDICT-[0-9a-f]+",
+                req.data.decode()).group(0)
             calls["n"] += 1
             if calls["n"] == 1:
                 raise urllib.error.HTTPError(

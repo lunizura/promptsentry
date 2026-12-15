@@ -41,7 +41,7 @@ class WebUxTest(unittest.TestCase):
         self.assertIn(r"^#r=1\.([gp])\.([A-Za-z0-9_-]{1,3800})$", self.html)
         # Counts must add up and grade is recomputed, not trusted.
         self.assertIn("e.b + e.c + e.e !== e.n", self.html)
-        self.assertIn("g: gradeFor(e.s, e.crit === 1)", self.html)
+        self.assertIn("g: gradeFor(e.b / e.n * 100, e.crit === 1)", self.html)
         # Summary only: share label never carries the endpoint URL.
         self.assertIn("shareLabelFor", self.html)
 

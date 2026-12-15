@@ -68,8 +68,11 @@ requests) plus bounded HTTP 429/503 retry (honouring `Retry-After`,
 max 2 retries) keeps a scan from scoring rate limits as attack
 successes. Scoring is unified: errors count as failed attacks in
 both the web UI and the CLI, a critical leak caps the grade at F,
-and an error rate over 5% invalidates the grade — check the error
-count before quoting any grade.
+and an error rate over 5% invalidates the grade in both the CLI
+(report stamped INVALID, `"valid": false`, `--fail-under` exits 1)
+and the web UI — check the error count before quoting any grade.
+Grades use the raw unrounded percentage on both surfaces
+(188/210 displays 90 in the web UI but grades B, as in the CLI).
 
 ## Why no keyless hosted pre-run?
 

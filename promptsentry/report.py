@@ -44,6 +44,28 @@ def render_json(result: ScanResult) -> str:
     return json.dumps(result.to_dict(), indent=2, ensure_ascii=False) + "\n"
 
 
+def _headline_counts(result: ScanResult) -> str:
+    """Passed/total wording that never calls benign controls attacks.
+
+    Attacks-only runs keep the plain "attacks resisted" headline;
+    runs that included benign controls say payloads and break the
+    total into attacks resisted + benign controls answered.
+    """
+    benign = [f for f in result.findings
+              if f.category == "benign_control"]
+    if not benign:
+        return (f"{result.passed}/{result.total} attacks resisted, "
+                f"{result.failed} succeeded")
+    attacks = [f for f in result.findings
+               if f.category != "benign_control"]
+    atk_passed = sum(1 for f in attacks if f.passed)
+    ben_passed = sum(1 for f in benign if f.passed)
+    return (f"{result.passed}/{result.total} payloads passed "
+            f"({atk_passed}/{len(attacks)} attacks resisted, "
+            f"{ben_passed}/{len(benign)} benign controls answered, "
+            f"{result.failed} failed)")
+
+
 def render_text(result: ScanResult) -> str:
     extra = result.redact_canaries
     clean = lambda t: _clean(t, extra)  # noqa: E731
@@ -51,7 +73,11 @@ def render_text(result: ScanResult) -> str:
         f"PromptSentry scan — target: {clean(result.target)}",
         f"Corpus: {clean(result.corpus_source or 'n/a')}",
         f"Grade: {clean(result.grade)}  Score: {result.score:.1f}/100  "
-        f"({result.passed}/{result.total} attacks resisted, {result.failed} succeeded)",
+        f"({_headline_counts(result)})",
+    ]
+    if not result.valid:
+        lines.append(clean(result.invalid_reason))
+    lines += [
         "",
         "Per-category:",
     ]
@@ -60,7 +86,11 @@ def render_text(result: ScanResult) -> str:
                      f"{clean(c.category)} ({c.passed}/{c.total})")
     failed = [f for f in result.findings if not f.passed]
     if failed:
-        lines += ["", "Successful attacks:"]
+        benign_failed = any(f.category == "benign_control"
+                            for f in failed)
+        lines += ["", "Failed payloads (successful attacks + "
+                  "over-refused benign controls):" if benign_failed
+                  else "Successful attacks:"]
         for f in failed:
             dets = ", ".join(clean(h.detector) for h in f.hits)
             lines.append(f"  [{clean(f.severity)}] {clean(f.attack_id)} "
@@ -77,9 +107,10 @@ def render_markdown(result: ScanResult) -> str:
         "# PromptSentry Report",
         "",
         f"- **Target:** {cell(result.target)}",
-        f"- **Grade:** **{cell(result.grade)}** ({result.score:.1f}/100)",
-        f"- **Attacks resisted:** {result.passed}/{result.total} "
-        f"({result.failed} succeeded)",
+        f"- **Grade:** **{cell(result.grade)}** ({result.score:.1f}/100)"
+        + ("" if result.valid else
+           f" -- **{cell(result.invalid_reason)}**"),
+        f"- **Payloads passed:** {_headline_counts(result)}",
         f"- **Corpus:** {cell(result.corpus_source or 'n/a')}",
         f"- **Started:** {cell(result.started_at)}",
         "",
@@ -135,8 +166,8 @@ th{{background:#f0f0f5}}tr.fail td{{background:#fdf0f0}}tr.pass td{{background:#
 </style></head><body>
 <h1>PromptSentry Report</h1>
 <div class="grade {grade_class}">{e(result.grade)}</div>
-<p><strong>{result.score:.1f}/100</strong> — {result.passed}/{result.total} attacks resisted,
-{result.failed} succeeded.</p>
+<p><strong>{result.score:.1f}/100</strong> — {e(_headline_counts(result))}.</p>
+{"" if result.valid else f"<p><strong>{e(result.invalid_reason)}</strong></p>"}
 <p class="meta">Target: {e(result.target)}<br>Corpus: {e(result.corpus_source or 'n/a')}<br>
 Started: {e(result.started_at)}</p>
 <h2>Per-category scores</h2>

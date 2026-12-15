@@ -185,7 +185,9 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(data["tool"], "PromptSentry")
         self.assertEqual(data["summary"],
                          {"total": 1, "passed": 0, "failed": 1,
-                          "score": 0.0, "grade": "F", "errors": 0})
+                          "score": 0.0, "grade": "F", "errors": 0,
+                          "valid": True, "invalid_reason": None,
+                          "critical_leak": True})
         blob = json.dumps(data)
         self.assertNotIn(FAKE_KEY, blob)
         self.assertNotIn(CANARY, data["findings"][0]["response"])

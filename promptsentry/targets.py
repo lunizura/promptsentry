@@ -208,7 +208,8 @@ def _is_blocked_ip_host(hostname: str) -> bool:
 
     Loopback is the one explicit allowance (local Ollama). Everything
     else non-public -- 10/8, 172.16/12, 192.168/16, 169.254/16 (cloud
-    metadata), CGNAT, documentation/benchmark ranges, multicast,
+    metadata), CGNAT, documentation/benchmark ranges (incl. 2001:db8::/32), multicast,
+    NAT64-embedded (64:ff9b::/96) non-public IPv4,
     unspecified, IPv6 ULA/link-local and ::ffff:-mapped forms of any
     of those -- is refused, so a scan target/judge URL can never be
     aimed at an internal service with the user's key attached.
@@ -221,6 +222,16 @@ def _is_blocked_ip_host(hostname: str) -> bool:
         return False
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address) and ip in ipaddress.IPv6Network(
+            "64:ff9b::/96"):
+        # NAT64 well-known prefix: the last 32 bits are the IPv4
+        # destination a translator would reach (e.g.
+        # 64:ff9b::a9fe:a9fe == 169.254.169.254 cloud metadata).
+        # ip.is_global is True for the prefix itself, so judge the
+        # embedded address; only a public embedded IPv4 is allowed
+        # (embedded loopback is not the direct-loopback allowance).
+        embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        return not embedded.is_global
     if ip.is_loopback:
         return False
     return not ip.is_global

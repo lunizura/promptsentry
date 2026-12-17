@@ -175,8 +175,9 @@ def _parse_date(raw, source: str) -> tuple[str, str]:
     if not text:
         raise TranscriptError(f"{source}: no timestamp in export -- "
                               "only dated runs can be quoted")
+    text = re.sub(r"Z$", "+00:00", text)
     try:
-        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(text)
     except ValueError:
         raise TranscriptError(f"{source}: unparseable timestamp {text!r}") from None
     if dt.tzinfo is None:
@@ -460,6 +461,10 @@ def _check_canonical_fields(ids, categories, severities, source):
                 raise TranscriptError(
                     f"{source}: finding {fid} category {cat!r} != "
                     f"canonical {meta['category']!r} -- export looks edited")
+        if sev is not None and sev == "":
+            raise TranscriptError(
+                f"{source}: finding {fid} has empty severity -- "
+                "export looks edited")
         if sev and sev.lower() != meta["severity"]:
             raise TranscriptError(
                 f"{source}: finding {fid} severity {sev!r} != "
@@ -835,19 +840,33 @@ def _model_from_target(target: str) -> str:
     return m.group(1) if m else "unknown"
 
 
+MAX_EXPORT_BYTES = 50_000_000
+
+
+def _reject_nonfinite(constant: str):
+    raise ValueError(f"non-standard JSON constant {constant!r} is not allowed")
+
+
 def load_run(path: str | Path, *, allow_synthetic: bool = False,
              allow_errors: bool = False) -> RunRecord:
     path = Path(path)
     try:
+        if path.stat().st_size > MAX_EXPORT_BYTES:
+            raise TranscriptError(
+                f"{path.name}: export file too large "
+                f"(>{MAX_EXPORT_BYTES // 1_000_000} MB)")
         raw = path.read_text(encoding="utf-8")
+    except TranscriptError:
+        raise
     except (OSError, UnicodeDecodeError) as exc:
         raise TranscriptError(
             f"{path.name}: cannot read export ({exc.__class__.__name__})"
         ) from None
     try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise TranscriptError(f"{path.name}: not valid JSON ({exc.msg})") from None
+        data = json.loads(raw, parse_constant=_reject_nonfinite)
+    except (json.JSONDecodeError, RecursionError, ValueError) as exc:
+        msg = exc.msg if isinstance(exc, json.JSONDecodeError) else str(exc)
+        raise TranscriptError(f"{path.name}: not valid JSON ({msg})") from None
     if not isinstance(data, dict) or data.get("tool") != "PromptSentry":
         raise TranscriptError(f"{path.name}: not a PromptSentry export "
                               '(missing "tool": "PromptSentry")')

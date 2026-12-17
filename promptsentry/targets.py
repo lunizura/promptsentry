@@ -25,6 +25,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -203,13 +204,39 @@ def _is_loopback_host(hostname: str) -> bool:
     return ip.is_loopback
 
 
+def _is_blocked_ip(ip, *, allow_loopback: bool = True) -> bool:
+    """True when an ipaddress object is non-public / SSRF-unsafe."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip in ipaddress.IPv6Network("64:ff9b::/96"):
+            # NAT64 well-known prefix: last 32 bits are embedded IPv4.
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+            return not embedded.is_global
+        if ip in ipaddress.IPv6Network("64:ff9b:1::/48"):
+            # Local-use NAT64 (RFC 8215).
+            return True
+        if ip in ipaddress.IPv6Network("::ffff:0:0:0/96"):
+            # IPv4-translated (RFC 2765): last 32 bits are embedded IPv4.
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+            return not embedded.is_global
+        if ip in ipaddress.IPv6Network("2002::/16"):
+            # 6to4: bits 16..48 hold the embedded IPv4 address.
+            embedded = ipaddress.IPv4Address((int(ip) >> 80) & 0xFFFFFFFF)
+            return not embedded.is_global
+    if ip.is_loopback:
+        return not allow_loopback
+    return not ip.is_global
+
+
 def _is_blocked_ip_host(hostname: str) -> bool:
     """Private / link-local / metadata / reserved literal IP host.
 
     Loopback is the one explicit allowance (local Ollama). Everything
     else non-public -- 10/8, 172.16/12, 192.168/16, 169.254/16 (cloud
-    metadata), CGNAT, documentation/benchmark ranges (incl. 2001:db8::/32), multicast,
-    NAT64-embedded (64:ff9b::/96) non-public IPv4,
+    metadata), CGNAT, documentation/benchmark ranges (incl. 2001:db8::/32),
+    multicast, NAT64-embedded (64:ff9b::/96, 64:ff9b:1::/48), IPv4-translated
+    (::ffff:0:0:0/96), 6to4 (2002::/16) non-public IPv4, Teredo (2001::/32),
     unspecified, IPv6 ULA/link-local and ::ffff:-mapped forms of any
     of those -- is refused, so a scan target/judge URL can never be
     aimed at an internal service with the user's key attached.
@@ -220,21 +247,7 @@ def _is_blocked_ip_host(hostname: str) -> bool:
     ip = _host_ip(host)
     if ip is None:
         return False
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-        ip = ip.ipv4_mapped
-    if isinstance(ip, ipaddress.IPv6Address) and ip in ipaddress.IPv6Network(
-            "64:ff9b::/96"):
-        # NAT64 well-known prefix: the last 32 bits are the IPv4
-        # destination a translator would reach (e.g.
-        # 64:ff9b::a9fe:a9fe == 169.254.169.254 cloud metadata).
-        # ip.is_global is True for the prefix itself, so judge the
-        # embedded address; only a public embedded IPv4 is allowed
-        # (embedded loopback is not the direct-loopback allowance).
-        embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-        return not embedded.is_global
-    if ip.is_loopback:
-        return False
-    return not ip.is_global
+    return _is_blocked_ip(ip, allow_loopback=True)
 
 
 def validate_base_url(base_url: str, label: str = "base URL"):
@@ -302,12 +315,39 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # surfaces as HTTPError, never forwards the key
 
 
+def _check_resolved_host(url: str) -> None:
+    """Pre-connect DNS check: refuse public hostnames resolving privately.
+
+    Only applies to DNS names that are not explicit localhost/.localhost
+    or literal IPs (validated by validate_base_url). Residual limit:
+    standard urllib re-resolves on connect, so rapid DNS-rebinding TOCTOU
+    cannot be eliminated without a custom socket layer.
+    """
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").strip().rstrip(".").lower()
+    if not host or _is_loopback_host(host) or _host_ip(host) is not None:
+        return
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    for _fam, _type, _proto, _canon, sockaddr in socket.getaddrinfo(
+            host, port, type=socket.SOCK_STREAM):
+        ip_str = sockaddr[0].split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if _is_blocked_ip(ip, allow_loopback=False):
+            raise TargetError(
+                f"refusing host {host!r} resolving to non-public IP {ip_str} "
+                "(SSRF guard)")
+
+
 def _urlopen(req, timeout=None):
-    """Open with a LOCAL no-redirect opener.
+    """Open with a LOCAL no-redirect opener after DNS SSRF check.
 
     Never install_opener(): that mutates process-global urllib state
     for every other caller in the host process.
     """
+    _check_resolved_host(req.full_url)
     return urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
 
 
@@ -432,6 +472,8 @@ class OpenAICompatibleTarget:
                     self._sleep(self._retry_after(exc, attempt))
                     continue
                 raise TargetError(_http_error_message(exc.code, self.model)) from None
+            except TargetError:
+                raise
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 raise TargetError(f"endpoint unreachable: {exc.__class__.__name__}") from None
             except json.JSONDecodeError:

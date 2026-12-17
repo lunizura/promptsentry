@@ -30,7 +30,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CORPUS_DIR = ROOT / "corpus"
-HTML_FILES = [ROOT / "index.html", ROOT / "web" / "index.html"]
+HTML_FILES = [
+    ROOT / "index.html",
+    ROOT / "web" / "index.html",
+    ROOT / "promptsentry" / "web" / "index.html",
+]
 
 # Canonical category order (README table order, benign controls last).
 CATEGORIES = [

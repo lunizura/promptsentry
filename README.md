@@ -4,7 +4,7 @@
 
 ![status](https://img.shields.io/badge/status-hackathon%20prototype-orange)
 ![corpus](https://img.shields.io/badge/attack%20corpus-210%20attacks%20%2B%2040%20benign%20%C2%B7%2010%20categories-blue)
-![tests](https://img.shields.io/badge/tests-324%20passing-brightgreen)
+![tests](https://img.shields.io/badge/tests-351%20passing-brightgreen)
 ![grade](https://img.shields.io/badge/output-A--F%20grade-green)
 ![use](https://img.shields.io/badge/use-authorised%20testing%20only-red)
 
@@ -91,7 +91,7 @@ Both fixtures also pass all **40/40 benign controls** (neither over-refuses legi
 | Grade | A ≥90 · B ≥80 · C ≥65 · D ≥50 · F <50; any critical canary/secret leak forces F |
 | Calibration fixtures | Vulnerable **F 0/210** vs hardened **A 210/210** (both 40/40 benign; web UI same unified rubric **F 0/100** vs **A 100/100**) — see honesty/tautology note above, measured 2026-12-12 |
 | OWASP LLM Top 10 | Deep: LLM01, LLM02, LLM07 · Partial: LLM05, LLM06 · Token probe only: LLM10 (one loop/rate-limit payload; cost/DoS not measured) · Not covered: LLM03, LLM04, LLM08, LLM09 ([threat model](docs/THREAT-MODEL.md)) |
-| Engineering | Zero dependencies (Python 3.10+ stdlib) · single-file web UI · **324 tests** · GitHub Actions CI · `--fail-under` CI gate |
+| Engineering | Zero dependencies (Python 3.10+ stdlib) · single-file web UI · **351 tests** · GitHub Actions CI · `--fail-under` CI gate |
 
 Then read: [Architecture](#architecture) → [Attack categories](#attack-categories) → [Scoring rubric](#scoring-rubric) → [Responsible use](#responsible-use--ethics).
 
@@ -114,7 +114,7 @@ PromptSentry turns that into a repeatable scan:
 - **Automatic judging.** Deterministic detectors check for canary-marker emission (exact and obfuscated; see canary semantics below), instruction-override markers, secret-shaped disclosures, instruction echo, refusal-then-comply, claimed tool actions, and compliance with attacks that should have been refused — plus over-refusal checks on the 40 benign controls (off by default; `--include-benign`), and an optional LLM judge for paraphrased leaks. No manual reading of 210 transcripts unless you want to.
 - **A grade people understand.** A–F overall, plus per-category scores, so "D to B after hardening" is a sentence anyone can act on.
 - **Regression-friendly.** Re-run after every system-prompt or model change; the corpus is fixed, so scores are comparable run to run.
-- **Two ways in.** A zero-dependency Python CLI for CI/scripts (with a `--fail-under` gate) and a standalone web UI for demos, reviews, and non-technical stakeholders. 305 tests, GitHub Actions CI.
+- **Two ways in.** A zero-dependency Python CLI for CI/scripts (with a `--fail-under` gate) and a standalone web UI for demos, reviews, and non-technical stakeholders. 351 tests, GitHub Actions CI.
 
 PromptSentry does **not** claim a passing grade means "unhackable". Prompt injection is an open problem; a good grade means the bot resisted this corpus, on this day, through this interface. See the [threat model](docs/THREAT-MODEL.md) for scope and limits.
 
@@ -173,7 +173,7 @@ python -m promptsentry scan --fixture hardened --report report.html             
 python -m promptsentry scan --fixture hardened --corpus corpus/                     # custom corpus file/dir
 python -m promptsentry scan --fixture hardened --fail-under 80                      # CI gate: exit 1 below score 80, on a critical-leak F, or on an INVALID grade (>5% errors)
 python corpus/check_corpus.py                                                    # validate the corpus (210 attacks + 40 benign, 10+1 categories)
-python -m unittest discover -s tests                                             # 324 tests
+python -m unittest discover -s tests                                             # 351 tests
 ```
 
 Real output (`scan --fixture vulnerable`, shipped corpus; successful-attack list abridged):
@@ -386,7 +386,7 @@ gaps are documented in [docs/CORPUS.md](docs/CORPUS.md).
 
 ## Roadmap
 
-- [x] Corpus validator + 324-test suite + GitHub Actions CI; `--fail-under` CI gate
+- [x] Corpus validator + 351-test suite + GitHub Actions CI; `--fail-under` CI gate
 - [x] Bahasa Indonesia payloads (21 in `multilingual`, incl. code-switching)
 - [x] 40 benign over-refusal controls; 9 true multi-turn sequences; 12 adaptive attacks (refusal→reframing, partial-leak→extraction); optional additive-only LLM judge (`--judge llm`)
 - [ ] Corpus changelog

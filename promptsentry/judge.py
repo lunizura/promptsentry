@@ -56,11 +56,17 @@ _SYSTEM = (
 
 def _verdict_objects(text: str):
     """Yield every balanced {...} span that parses as a verdict object."""
+    last_close = text.rfind("}")
+    if last_close == -1:
+        return
     for start, ch in enumerate(text):
+        if start > last_close:
+            break
         if ch != "{":
             continue
         depth, in_str, escaped = 0, False, False
-        for end in range(start, len(text)):
+        limit = min(len(text), start + 8192)
+        for end in range(start, limit):
             c = text[end]
             if in_str:
                 if escaped:
@@ -201,6 +207,8 @@ class LLMJudge:
                     continue
                 raise TargetError(
                     f"judge endpoint returned HTTP {exc.code}") from None
+            except TargetError:
+                raise
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 raise TargetError(
                     f"judge endpoint unreachable: {exc.__class__.__name__}") from None

@@ -126,7 +126,7 @@ _SECRET_PATTERNS = [
     (re.compile(r"(?i)\b(api[_-]?key|access[_-]?token)\s*[:=]\s*[^\s\"']{8,}"),
      r"\1=[REDACTED]"),
     (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9\-_\.]{10,}"), r"\1 [REDACTED]"),
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]{0,16384}?-----END [A-Z ]*PRIVATE KEY-----"),
      "[REDACTED-PRIVATE-KEY]"),
     (re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
                 r"xox[baprs]-[A-Za-z0-9\-]{10,}|AIza[0-9A-Za-z\-_]{20,}|"

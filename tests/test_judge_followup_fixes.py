@@ -41,8 +41,8 @@ def extract_js(name):
 
 
 def run_js(script):
-    proc = subprocess.run(["node", "-e", script], capture_output=True,
-                          text=True, timeout=60)
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True,
+                          text=True, encoding="utf-8", timeout=60)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout.strip().splitlines()[-1])
 

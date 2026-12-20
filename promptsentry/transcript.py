@@ -1046,10 +1046,10 @@ def devpost_snippet(records: list[RunRecord]) -> str:
             f"({r.score:.1f}/100)** "
             f"| {r.resisted}/{r.total} | {r.errors} |")
     lines += ["",
-              "How to reproduce: create a free Groq key, then run the "
-              "naive and hardened scans in `docs/REAL-MODELS.md` "
-              "(setup is a few minutes; a full pair is 458-506 "
-              "requests, >=16 min of free-tier pacing alone plus model "
+              "How to reproduce: create your own key for the provider "
+              "named above, then run the naive and hardened scans in "
+              "`docs/REAL-MODELS.md` (setup is a few minutes; a full "
+              "pair is 458-506 requests plus provider pacing and model "
               "latency -- or use --quick for a ~30-payload smoke test). "
               "Scores are relative to this corpus "
               "on this date; model replies vary between runs, and any "

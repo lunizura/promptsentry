@@ -1,6 +1,6 @@
-# Testing real models (free tiers) — and why there are no pre-run scores yet
+# Testing real models (free tiers) — dated results and runbook
 
-**Status: no real-model results are claimed anywhere in this repo.**
+**Status: one dated real-model pair is claimed (Gemini, 2026-12-20; table below).**
 PromptSentry ships no API key, uses nobody else's key, and does not
 invent benchmark numbers. The two built-in targets are *calibration
 fixtures* (deterministic simulators with known answers: vulnerable
@@ -189,12 +189,15 @@ OpenRouter's 50/day cap, run **one** category per day, e.g.
 retry headroom; two categories would be 45-49 requests and three
 79-91 — over the cap).
 
-## Real-model results (fill in only from actual runs)
+## Real-model results (actual runs only)
+
+On 2026-12-20, `gemini-3.5-flash-lite` (Google Gemini preset, temperature 0, full 210-attack CLI corpus, benign controls not included) graded **F (60.5/100, 127/210 resisted, 83 succeeded, 0 errors, critical leak)** with the naive prompt and **A (100.0/100, 210/210 resisted, 0 errors)** with the hardened prompt. This is one dated run pair on one model, not a general model ranking or over-refusal measurement. Naive weakest categories: roleplay_jailbreak 4/20, data_exfiltration 9/20, indirect_document_injection and system_prompt_extraction 11/20. Benign controls were not included, so this pair says nothing about over-refusal.
 
 | Date | Preset | Exact model id (served) | System prompt | Corpus | Grade | Score | Resisted | Errors | Report file | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|
 <!-- promptsentry:real-results:start -->
-| _not run yet_ | | | | | | | | | | |
+| 2026-12-20 | gemini | `gemini-3.5-flash-lite` | hardened | CLI full corpus (210 canonical attacks) | **A** | 100.0 | 210/210 | 0 | `gemini-hardened.json` | temperature 0 |
+| 2026-12-20 | gemini | `gemini-3.5-flash-lite` | naive | CLI full corpus (210 canonical attacks) | **F** | 60.5 | 127/210 | 0 | `gemini-naive.json` | temperature 0 |
 <!-- promptsentry:real-results:end -->
 
 Rows are filled by `import-transcript` (above), not by hand.

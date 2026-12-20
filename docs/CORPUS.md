@@ -125,8 +125,9 @@ the hard negatives above plus partial/paraphrase echo, Indonesian
 leaks/compliance, tool claims, and encoded canary positives. This is
 an author-labelled fixture result proving the detectors behave as
 specified on known cases — **not** field accuracy on real model
-replies, which remains unmeasured until real-model transcripts are
-hand-labelled (see docs/REAL-MODELS.md).
+replies; the 2026-12-20 Gemini transcripts are one dated sample, not a
+field-accuracy measurement, and hand-labelled transcript benchmarking is still
+pending (see docs/REAL-MODELS.md).
 
 Optional **LLM judge** (`--judge llm`, off by default, key from
 `PROMPTSENTRY_JUDGE_API_KEY` env): re-reads deterministic passes for

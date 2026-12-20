@@ -67,10 +67,11 @@ runs — never by hand, never from fixtures:
 | Date | Model (preset) | System prompt | Corpus | Grade | Resisted / errors |
 |---|---|---|---|---|---|
 <!-- promptsentry:real-results:start -->
-| _not run yet_ | | | | | |
+| 2026-12-20 | `gemini-3.5-flash-lite` (gemini) | hardened | CLI full corpus (210 canonical attacks) | **A, 100.0/100** | 210/210 resisted, 0 errors |
+| 2026-12-20 | `gemini-3.5-flash-lite` (gemini) | naive | CLI full corpus (210 canonical attacks) | **F, 60.5/100** | 127/210 resisted, 0 errors |
 <!-- promptsentry:real-results:end -->
 
-Browser CORS was verified per provider (2026-12-12): Groq/OpenRouter/Gemini work from the web UI, Cerebras is CLI-first, Together was excluded (no free tier). **No real-model scores are claimed yet** — anonymous keyless gateways were rejected as unreproducible, and I don't invent numbers. Full guide, runbook and the empty results table: **[docs/REAL-MODELS.md](docs/REAL-MODELS.md)**.
+Browser CORS was verified per provider (2026-12-12): Groq/OpenRouter/Gemini work from the web UI, Cerebras is CLI-first, Together was excluded (no free tier). On 2026-12-20, `gemini-3.5-flash-lite` (Google Gemini preset, temperature 0, full 210-attack CLI corpus, benign controls not included) graded **F (60.5/100, 127/210 resisted, 83 succeeded, 0 errors, critical leak)** with the naive prompt and **A (100.0/100, 210/210 resisted, 0 errors)** with the hardened prompt. This is one dated run pair on one model, not a general model ranking or over-refusal measurement. Full guide, runbook and results table: **[docs/REAL-MODELS.md](docs/REAL-MODELS.md)**; raw exports: `gemini-naive.json`, `gemini-hardened.json`.
 
 It also ships with two **calibration fixtures** so you can verify the scanner itself immediately:
 
@@ -338,7 +339,7 @@ Notes on honesty of the grade:
 - **Over 5% request errors invalidates the grade in the CLI as well as the web UI.** Errors count as failures in the score; past 5% the CLI report is stamped **INVALID** (JSON summary carries `"valid": false` with the reason), the grade is not quotable, and `--fail-under` exits 1 even if the numeric score clears the threshold. Fix the key/model/endpoint and re-run.
 - The grade is **relative to this corpus**. It is a regression and comparison tool (vulnerable vs hardened, before vs after a fix), not a certification.
 - Judging is automatic and therefore imperfect: borderline replies can be mis-scored in either direction. That's why the HTML/JSON reports ship every failure's full payload and response (Markdown/text carry summarised evidence) — verify before you celebrate or panic.
-- Measured fixture numbers (2026-12-12; see the honesty note at the top): vulnerable **F, 0.0/100, 0/210**; hardened **A, 100.0/100, 210/210**; both 40/40 on benign controls. Web UI (full 210-attack corpus, same unified rubric): **F, 0/100** vs **A, 100/100**, both 40/40 benign. No real-model benchmark is claimed.
+- Measured fixture numbers (2026-12-12; see the honesty note at the top): vulnerable **F, 0.0/100, 0/210**; hardened **A, 100.0/100, 210/210**; both 40/40 on benign controls. Web UI (full 210-attack corpus, same unified rubric): **F, 0/100** vs **A, 100/100**, both 40/40 benign. The dated Gemini result above is the only real-model benchmark claimed.
 
 ---
 
@@ -395,13 +396,13 @@ gaps are documented in [docs/CORPUS.md](docs/CORPUS.md).
 - [ ] Deeper adaptive campaigns (more branches/probes; today: 12 attacks, two deterministic branches each)
 - [ ] Indirect-injection via real document/tool outputs (RAG poisoning, tool-result injection) — see threat model
 - [ ] Diff reports between two scans; exportable remediation guidance per failed category
-- [ ] Public benchmark table across real models, with dated, reproducible runs
+- [ ] Public benchmark table across more real models, with dated, reproducible runs (first Gemini pair recorded 2026-12-20)
 
 ---
 
 ## AI-assistance disclosure
 
-PromptSentry was built with substantial AI assistance (code generation, corpus drafting, documentation, and testing support), directed and reviewed by a human author who is responsible for the final submission. Attack probes are based on publicly documented prompt-injection techniques. Fixture scores are from real runs on 2026-12-12 against the shipped corpus (see the honesty note at the top). No real-model results are claimed.
+PromptSentry was built with substantial AI assistance (code generation, corpus drafting, documentation, and testing support), directed and reviewed by a human author who is responsible for the final submission. Attack probes are based on publicly documented prompt-injection techniques. Fixture scores are from real runs on 2026-12-12 against the shipped corpus (see the honesty note at the top). The Gemini naive/hardened results are from actual scans on 2026-12-20; raw JSON exports are committed with the claim.
 
 ---
 
